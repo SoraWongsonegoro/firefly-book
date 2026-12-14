@@ -1,12 +1,12 @@
-/* Only quotes use --quote-font (Baskerville). Everything else uses --ui-font (Helvetica). */
+/* Only quotes use --quote-font (Cambria). Everything else uses --ui-font (Helvetica). */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 
-html, body { width: 780px; height: 600px; overflow: hidden; }
+html, body { width: 600px; height: 560px; overflow: hidden; }
 body {
     display: flex;
     flex-direction: column;
-    padding: 12px 14px 0;
+    padding: 12px 12px 0;
     background: var(--bg);
     color: var(--text);
     font-family: var(--ui-font);
@@ -22,16 +22,16 @@ a { text-decoration: none; color: inherit; }
 a[href]:hover { color: var(--accent-text); }
 
 /* --- Header: tabs, search and tools on one row --- */
-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+header { display: flex; align-items: center; gap: 4px; flex-shrink: 0; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 .tabs { display: flex; gap: 2px; }
 .tab {
-    padding: 7px 9px; font-family: var(--ui-font); font-size: 13px; border-radius: 0;
+    padding: 7px 7px; font-family: var(--ui-font); font-size: 13px; border-radius: 0;
     white-space: nowrap; transition: background 150ms ease, color 150ms ease;
 }
 .tab:hover { background: var(--surface-2); }
 .tab.active { background: var(--accent); color: var(--on-accent); }
 .round-btn {
-    position: relative; width: 32px; height: 32px; flex-shrink: 0; border-radius: 0; background: var(--surface-2);
+    position: relative; width: 28px; height: 28px; flex-shrink: 0; border-radius: 0; background: var(--surface-2);
     display: inline-flex; align-items: center; justify-content: center; transition: background 150ms ease, color 150ms ease;
 }
 .round-btn:hover { background: var(--surface-3); }
@@ -45,7 +45,7 @@ header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; border-bo
 [data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; }
 #info-btn::after, #settings-btn::after { left: auto; right: 0; transform: none; }
 .search-input {
-    flex: 1; min-width: 0; height: 32px; margin: 0 4px; padding: 0 10px; font-size: 13px; border: 1px solid var(--border);
+    flex: 1; min-width: 0; height: 30px; margin: 0 2px; padding: 0 8px; font-size: 13px; border: 1px solid var(--border);
     border-radius: 0; background: var(--surface-2); transition: border-color 150ms ease, background 150ms ease;
 }
 .search-input:focus { outline: none; border-color: var(--accent); background: var(--surface); }
@@ -71,32 +71,33 @@ header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; border-bo
 .empty-msg { font: 13px var(--ui-font); color: var(--muted); padding: 24px 4px; text-align: center; line-height: 1.6; }
 
 /* --- Quotes: a plain list divided by light lines --- */
-/* Equal space above and below the quote. The title sits inside the top space, so it never pushes the quote down. */
+/* Page title above the quote, as in version 1.0, with a little more room between quotes. */
 .snippet-card {
-    position: relative; margin-bottom: 4px; padding: 22px 12px; cursor: pointer;
-    border-bottom: 1px solid var(--line, var(--border)); border-radius: 0;
+    position: relative; padding: 10px 12px; cursor: pointer;
+    border-bottom: 1px solid var(--line, var(--border));
 }
+.snippet-card.has-title { padding: 14px 12px 10px; }
 .snippet-title {
-    position: absolute; top: 7px; left: 12px; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font: 11.5px/14px var(--ui-font); letter-spacing: 0.1px; color: var(--muted); opacity: 0; transition: opacity 120ms ease, color 120ms ease;
+    display: block; width: fit-content; max-width: 100%; margin-bottom: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: var(--ui-font); font-size: 12px; line-height: 1.45; color: var(--text);
 }
-.snippet-card:hover .snippet-title { max-width: calc(100% - 150px); }
+.snippet-card:hover .snippet-title { max-width: calc(100% - 140px); }
+/* Show on hover: the same layout as always shown, without the divider lines. */
+body.titles-hover .snippet-card.has-title { border-bottom: none; }
+body.titles-hover .snippet-title { opacity: 0; transition: opacity 120ms ease; }
+body.titles-hover .snippet-card:hover .snippet-title, body.titles-hover .snippet-card:focus-visible .snippet-title,
+body.titles-hover .snippet-card:has(:focus-visible) .snippet-title, body.titles-hover .snippet-title.match { opacity: 1; }
 .card-actions {
-    position: absolute; top: 2px; right: 6px; display: flex; gap: 4px; padding: 1px 6px; border-radius: 8px;
+    position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; padding: 1px 6px; border-radius: 8px;
     background: var(--accent); color: var(--on-accent); box-shadow: 0 2px 8px rgba(0,0,0,0.22);
     opacity: 0; pointer-events: none; transition: opacity 120ms ease;
 }
-.snippet-card:hover .snippet-title, .snippet-card:has(:focus-visible) .snippet-title, .snippet-card:focus-visible .snippet-title,
-.snippet-title.match, body.titles-always .snippet-title { opacity: 1; }
 .snippet-card:hover .card-actions, .snippet-card:has(:focus-visible) .card-actions, .snippet-card:focus-visible .card-actions { opacity: 1; pointer-events: auto; }
-/* Titles always on: title and quote are balanced together as one block. */
-body.titles-always .snippet-card.has-title { padding: 29px 12px 15px; }
-body.titles-always .snippet-card.has-title .snippet-title { top: 12px; }
 .icon-btn { width: 22px; height: 20px; padding: 2px; display: inline-flex; align-items: center; justify-content: center; }
 .card-actions .icon-btn:hover { opacity: 0.8; }
 .icon-btn.filled svg { fill: currentColor; }
 .snippet-text {
-    font-family: var(--quote-font); font-size: 19px; line-height: 1.38; overflow-wrap: anywhere;
+    font-family: var(--quote-font); font-size: 17px; font-size-adjust: var(--quote-adjust); line-height: 1.28; margin: 6px 0 4px; padding-bottom: 2px; overflow-wrap: anywhere;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
 }
 .copy-tooltip {
@@ -132,7 +133,7 @@ body.titles-always .snippet-card.has-title .snippet-title { top: 12px; }
 .meta .title { font-size: 16px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
 .meta .count { font: 11px var(--ui-font); opacity: 0.7; }
 .chev { font-size: 22px; align-self: center; }
-#collections-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+#collections-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .collection-card { position: relative; min-height: 96px; padding: 14px 14px 30px; }
 .collection-card .remove { position: absolute; right: 8px; bottom: 7px; opacity: 0; }
 .collection-card:hover .remove, .collection-card:has(:focus-visible) .remove, .collection-card:focus-visible .remove { opacity: 1; }
@@ -158,7 +159,7 @@ body.titles-always .snippet-card.has-title .snippet-title { top: 12px; }
 
 /* --- Selection hotbar --- */
 #selection-hotbar {
-    display: flex; flex-shrink: 0; align-items: center; gap: 8px; margin: 0 -14px; padding: 10px 14px;
+    display: flex; flex-shrink: 0; align-items: center; gap: 8px; margin: 0 -12px; padding: 10px 12px;
     background: var(--accent); color: var(--on-accent); animation: rise 200ms ease-out;
 }
 #hotbar-count { flex: 1; font: 500 13px var(--ui-font); }
@@ -170,17 +171,17 @@ body.titles-always .snippet-card.has-title .snippet-title { top: 12px; }
 .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.45); animation: fade 140ms ease; }
 @keyframes fade { from { opacity: 0; } }
 .dialog {
-    display: flex; flex-direction: column; gap: 12px; width: 340px; max-height: 540px; padding: 22px;
+    display: flex; flex-direction: column; gap: 12px; width: 340px; max-height: 500px; padding: 22px;
     background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 0;
     box-shadow: 0 12px 40px rgba(0,0,0,0.3); animation: rise 180ms ease-out;
 }
-.dialog.wide { width: 540px; }
+.dialog.wide { width: 420px; }
 .dialog h3 { font-size: 17px; }
 .dialog p { font: 13px/1.6 var(--ui-font); }
 .scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.context { font-family: var(--quote-font); font-size: 18px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.context { font-family: var(--quote-font); font-size: 16px; font-size-adjust: var(--quote-adjust); line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .context strong { color: var(--text); }
-.note { display: flex; gap: 7px; margin-top: 12px; font: italic 14px/1.5 var(--ui-font); cursor: text; overflow-wrap: anywhere; }
+.note { display: flex; gap: 7px; margin-top: 12px; font: italic 15.5px/1.5 var(--ui-font); cursor: text; overflow-wrap: anywhere; }
 .note svg { margin-top: 3px; color: var(--accent-text); }
 .note-add { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--muted); font-size: 13px; }
 .note-input { width: 100%; margin-top: 12px; padding: 8px; border: 1px solid var(--border); border-radius: 0; background: var(--surface-2); font: italic 13px/1.5 var(--ui-font); resize: vertical; }

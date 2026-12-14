@@ -5,15 +5,16 @@
         highlight_color: '#ffd54f',
         sort_mode: 'date',
         theme: 'default',
-        quote_font: 'baskerville',
+        quote_font: 'cambria',
         ui_font: 'helvetica',
         page_size: '20', // '0' means pageless scrolling
-        title_mode: 'hover', // 'hover', 'always' or 'never'
+        title_mode: 'always', // page titles: 'always', 'hover' or 'never'
         quicksave_collection: 'favorites',
         focus_session: null
     };
 
     const FONTS = {
+        garamond: { label: 'Garamond', stack: 'Garamond, "FF Garamond", "Times New Roman", serif' },
         baskerville: { label: 'Baskerville', stack: 'Baskerville, "FF Baskerville", "Baskerville Old Face", "Times New Roman", serif' },
         helvetica: { label: 'Helvetica', stack: '"FF Helvetica", Helvetica, Arial, sans-serif' },
         cambria: { label: 'Cambria', stack: 'Cambria, "Times New Roman", serif' },
@@ -229,7 +230,8 @@
     function applyAppearance(settings) {
         const root = document.documentElement;
         const theme = has(THEMES, settings.theme) ? settings.theme : 'default';
-        const quoteFont = (FONTS[settings.quote_font] || FONTS.baskerville).stack;
+        const quoteFont = (FONTS[settings.quote_font] || FONTS.cambria).stack;
+        root.style.setProperty('--quote-adjust', settings.quote_font === 'garamond' ? '0.46' : 'none');
         const uiFont = (FONTS[settings.ui_font] || FONTS.helvetica).stack;
         root.dataset.theme = theme;
         root.style.setProperty('--quote-font', quoteFont);

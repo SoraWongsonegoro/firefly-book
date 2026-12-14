@@ -14,7 +14,7 @@ Firefly Book works best when it is pinned to your browser for easy access to the
 - Quicksave (★) to a collection of your choice, random quotes, notes, PNG export.
 - Themes, fonts and highlight colors in Settings.
 
-Fonts: Baskerville and Helvetica are used where installed; otherwise the bundled Libre Baskerville and TeX Gyre Heros (licenses in `fonts`).
+Fonts: quotes use Cambria and everything else Helvetica. Where Helvetica or the optional Garamond are not installed, the bundled TeX Gyre Heros and EB Garamond are used (licenses in `fonts`).
 
 PDF reading uses [PDF.js](https://github.com/mozilla/pdf.js) (Apache 2.0), included in `vendor/pdfjs`. To highlight a PDF stored on your computer from its `file://` address, turn on "Allow access to file URLs" for the extension, or use **Open file** in the reader.
 

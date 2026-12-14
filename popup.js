@@ -64,13 +64,11 @@ const dateLabel = (iso) => {
 // ---- Data -------------------------------------------------------------------
 
 async function load() {
-    const raw = await FF.storage.get(['saved_snippets', 'collections', 'always_show_titles', ...Object.keys(FF.DEFAULTS)]);
+    const raw = await FF.storage.get(['saved_snippets', 'collections', ...Object.keys(FF.DEFAULTS)]);
     const data = FF.normalize(raw);
     state.quotes = data.saved_snippets;
     state.collections = data.collections;
     Object.keys(FF.DEFAULTS).forEach((key) => { state.settings[key] = raw[key] ?? FF.DEFAULTS[key]; });
-    // Carry over the earlier "always show titles" checkbox.
-    if (!raw.title_mode && raw.always_show_titles) state.settings.title_mode = 'always';
 }
 
 const setSetting = (key, value) => FF.storage.set({ [key]: value });
@@ -541,7 +539,7 @@ function renderSettings(view) {
             }, h('i', { style: `background: linear-gradient(135deg, ${THEME_PREVIEWS[key][0]} 60%, ${THEME_PREVIEWS[key][1]} 60%)` }), label))),
             setting('Quote font', select('quote_font', fontOptions, s.quote_font)),
             setting('Font for everything else', select('ui_font', fontOptions, s.ui_font)),
-            setting('Page titles', select('title_mode', [['hover', 'Show on hover'], ['always', 'Always show'], ['never', 'Never show']], s.title_mode))),
+            setting('Page titles', select('title_mode', [['always', 'Always show'], ['hover', 'Show on hover'], ['never', 'Never show']], s.title_mode))),
         h('section', {},
             h('h3', { text: 'Quotes' }),
             setting('Quicksave (★) sends quotes to', select('quicksave_collection',
@@ -584,11 +582,12 @@ function renderSettings(view) {
 function updateChrome() {
     const s = state.settings;
     FF.applyAppearance(s);
-    document.body.classList.toggle('titles-always', s.title_mode === 'always');
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', !state.settingsOpen && t.dataset.tab === state.tab));
     $('settings-btn').classList.toggle('on', state.settingsOpen);
     $('select-mode-btn').classList.toggle('on', state.selecting);
     $('select-mode-btn').setAttribute('aria-pressed', state.selecting);
+
+    document.body.classList.toggle('titles-hover', s.title_mode === 'hover');
 
     const session = s.focus_session;
     const active = session && FF.has(state.collections, session.collection);
@@ -857,7 +856,7 @@ function openInfoModal() {
             h('img', { src: 'images/step 2.png', alt: 'The saved highlight' }),
             ...p('PDFs', 'Click the PDF icon at the top to open the Firefly reader, then highlight the same way. For a PDF saved on your computer, use Open file in the reader.'),
             ...p('Annotated', 'Any quote you add a note to shows up in the Annotated collection by itself.'),
-            ...p('Your quotes', 'Hover over a quote to see where it came from (Settings can keep page titles always on or off), and to quicksave (★), copy, file or delete it. Click a quote for its context, notes and PNG export. Random shows you one at random.'),
+            ...p('Your quotes', 'Hover over a quote to quicksave (★), copy, file or delete it. Settings can show page titles always, on hover, or never. Click a quote for its context, notes and PNG export. Random shows you one at random.'),
             ...p('Focus session', 'Pick a collection and start. Everything you highlight goes there as well until you end the session.'),
             ...p('Many at once', 'Click the Select icon, then click or drag over quotes. Move, save, copy or delete them from the bar at the bottom.'),
             ...p('Make it yours', 'Settings has themes, fonts, highlight colors, sort order, quotes per page, the quicksave collection, and import or export.')),
@@ -896,7 +895,7 @@ async function saveQuoteAsPng(q) {
     const canvas = h('canvas', { width: size, height: size });
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const font = (FF.FONTS[state.settings.quote_font] || FF.FONTS.baskerville).stack;
+    const font = (FF.FONTS[state.settings.quote_font] || FF.FONTS.cambria).stack;
     const title = q.title || 'Saved Quote';
     const sans = (FF.FONTS[state.settings.ui_font] || FF.FONTS.helvetica).stack;
     // Make sure bundled fonts are ready before drawing with them.
