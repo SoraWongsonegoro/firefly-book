@@ -7,6 +7,18 @@ To download and use Firefly Book, first pull the contents of this repository int
 Firefly Book works best when it is pinned to your browser for easy access to the dashboard. The extension has a built-in guide that can be accessed by clicking the question mark in the top right of the dashboard.
 
 
+## Features
+
+- Highlight text on web pages and in PDFs (click the PDF icon in the dashboard to open the reader).
+- Focus sessions: every highlight made during a session is also saved to one collection.
+- Quicksave (★) to a collection of your choice, random quotes, notes, PNG export.
+- Themes, fonts and highlight colors in Settings.
+
+Fonts: Baskerville and Helvetica are used where installed; otherwise the bundled Libre Baskerville and TeX Gyre Heros (licenses in `fonts`).
+
+PDF reading uses [PDF.js](https://github.com/mozilla/pdf.js) (Apache 2.0), included in `vendor/pdfjs`. To highlight a PDF stored on your computer from its `file://` address, turn on "Allow access to file URLs" for the extension, or use **Open file** in the reader.
+
+
 <br/>
 
 

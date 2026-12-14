@@ -1,1552 +1,1057 @@
-// --- State ---
-let allSnippets = [];
-let allCollections = {};
-let activeTab = 'all';
-let sortMode = 'date';
-let searchQuery = '';
-let expandedSections = {}; // tracks collapsed/expanded site groups
-let currentPage = 1;
-let currentListItems = [];
-let currentPageType = 'none';
-let currentPageMeta = null;
-let currentQuoteModalSnippet = null;
-const pageSize = 20;
-let selectionMode = false;
-let selectedItems = new Set(); // stores unique keys: "snippet:INDEX" or "collection:NAME:INDEX"
+FF.applyCachedAppearance();
 
-// --- Init ---
+const PAGE_STEP = 30; // rows added at a time when scrolling pageless
+const ANNOTATED = 'Annotated'; // fills itself with every quote that has a note
+const isFirefox = navigator.userAgent.includes('Firefox');
 
-function loadAll(callback) {
-    chrome.storage.local.get(['saved_snippets', 'collections', 'sort_mode'], (result) => {
-        allSnippets = result.saved_snippets || [];
-        allCollections = result.collections || {};
-        if (result.sort_mode === 'date' || result.sort_mode === 'alpha') {
-            sortMode = result.sort_mode;
-        }
-        if (!allCollections.favorites) {
-            allCollections.favorites = [];
-            chrome.storage.local.set({ collections: allCollections }, () => {
-                if (callback) callback();
-                else renderCurrentTab();
-            });
-            return;
-        }
-        if (callback) callback();
-        else renderCurrentTab();
+const state = {
+    quotes: [],
+    collections: {},
+    settings: { ...FF.DEFAULTS },
+    tab: 'all',
+    detail: null, // { type: 'page', key } or { type: 'collection', name }
+    settingsOpen: false,
+    query: '',
+    selecting: false,
+    selected: new Set(),
+    limit: PAGE_STEP,
+    page: 1,
+    total: null, // items in the paged list on screen, or null if there is none
+    tabUrl: ''
+};
+
+const $ = (id) => document.getElementById(id);
+
+// Turns one of the built-in icon strings below into an element, without innerHTML.
+function svgIcon(markup) {
+    const source = markup.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    return document.importNode(new DOMParser().parseFromString(source, 'image/svg+xml').documentElement, true);
+}
+
+function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    Object.entries(props).forEach(([key, value]) => {
+        if (value === undefined || value === null || value === false) return;
+        if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+        else if (key === 'class') el.className = value;
+        else if (key === 'text') el.textContent = value;
+        else if (key === 'icon') el.prepend(svgIcon(value));
+        else if (key in el && key !== 'list') el[key] = value;
+        else el.setAttribute(key, value);
     });
+    el.append(...children.filter(Boolean));
+    return el;
 }
 
-function renderCurrentTab() {
-    if (activeTab === 'all') {
-        renderAllQuotes();
-    }
-    if (activeTab === 'by-site') {
-        if (currentPageType === 'pageDetail' && currentPageMeta?.type === 'page') {
-            currentListItems = sortQuoteItems(currentListItems);
-            renderPageDetailList(paginateItems(currentListItems));
-            updatePager();
-        } else {
-            currentPageType = 'none';
-            renderBySite();
-            updatePager();
-        }
-    }
-    if (activeTab === 'collections') {
-        if (currentPageType === 'collectionDetail' && currentPageMeta?.type === 'collection') {
-            currentListItems = sortQuoteItems(currentListItems);
-            renderCollectionDetailList(currentPageMeta.name, paginateItems(currentListItems));
-            updatePager();
-        } else {
-            currentPageType = 'none';
-            renderCollections();
-            updatePager();
-        }
-    }
+const ICONS = {
+    star: '<svg viewBox="0 0 24 24"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3"/></svg>',
+    copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    folder: '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    remove: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>',
+    pen: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>'
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const time = (q) => new Date(q.savedAt || 0).getTime() || 0;
+const dateLabel = (iso) => {
+    const d = iso ? new Date(iso) : null;
+    return d && !Number.isNaN(d.getTime())
+        ? d.toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+        : '';
+};
+
+// ---- Data -------------------------------------------------------------------
+
+async function load() {
+    const raw = await FF.storage.get(['saved_snippets', 'collections', 'always_show_titles', ...Object.keys(FF.DEFAULTS)]);
+    const data = FF.normalize(raw);
+    state.quotes = data.saved_snippets;
+    state.collections = data.collections;
+    Object.keys(FF.DEFAULTS).forEach((key) => { state.settings[key] = raw[key] ?? FF.DEFAULTS[key]; });
+    // Carry over the earlier "always show titles" checkbox.
+    if (!raw.title_mode && raw.always_show_titles) state.settings.title_mode = 'always';
 }
 
-function sortQuoteItems(items) {
-    if (sortMode === 'alpha') {
-        return [...items].sort((a, b) => {
-            const aText = typeof a.snippet === 'object' ? a.snippet.text || '' : String(a.snippet);
-            const bText = typeof b.snippet === 'object' ? b.snippet.text || '' : String(b.snippet);
-            return aText.localeCompare(bText, undefined, { sensitivity: 'base' });
-        });
-    }
-    return [...items].sort((a, b) => {
-        const aDate = new Date(typeof a.snippet === 'object' ? a.snippet.savedAt : null).getTime() || 0;
-        const bDate = new Date(typeof b.snippet === 'object' ? b.snippet.savedAt : null).getTime() || 0;
-        return bDate - aDate;
-    });
+const setSetting = (key, value) => FF.storage.set({ [key]: value });
+
+function quicksaveName() {
+    return FF.has(state.collections, state.settings.quicksave_collection) ? state.settings.quicksave_collection : 'favorites';
 }
 
-function sortPageGroups(groups) {
-    if (sortMode === 'alpha') {
-        return [...groups].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
-    }
-    return [...groups].sort((a, b) => {
-        const aDate = Math.max(0, ...a.items.map((item) => new Date(item.snippet?.savedAt || null).getTime() || 0));
-        const bDate = Math.max(0, ...b.items.map((item) => new Date(item.snippet?.savedAt || null).getTime() || 0));
-        return bDate - aDate;
-    });
+const annotated = () => state.quotes.filter((q) => (q.annotation || '').trim());
+const isReserved = (name) => name.toLowerCase() === ANNOTATED.toLowerCase();
+const pageSize = () => Number(state.settings.page_size) || 0;
+
+// The slice of a list that belongs on the current page.
+function paged(items) {
+    const size = pageSize();
+    if (!size) return items;
+    state.total = items.length;
+    state.page = Math.min(state.page, Math.max(1, Math.ceil(items.length / size)));
+    return items.slice((state.page - 1) * size, state.page * size);
 }
 
-function sortCollections(names) {
-    if (sortMode === 'alpha') {
-        return [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    }
-    return [...names].sort((a, b) => {
-        const aDate = Math.max(0, ...(allCollections[a] || []).map((snippet) => new Date(snippet.savedAt || null).getTime() || 0));
-        const bDate = Math.max(0, ...(allCollections[b] || []).map((snippet) => new Date(snippet.savedAt || null).getTime() || 0));
-        return bDate - aDate;
-    });
-}
+const inCollection = (name, id) => (state.collections[name] || []).some((q) => q.id === id);
 
-function normalizeQuery(text) {
-    return String(text || '').trim().toLowerCase();
-}
-
-function quoteMatchesQuery(snippet, query) {
+function matches(q) {
+    const query = state.query.trim().toLowerCase();
     if (!query) return true;
-    const fields = [];
-    if (typeof snippet === 'object') {
-        fields.push(snippet.text, snippet.title, snippet.url);
-    } else {
-        fields.push(snippet);
-    }
-    const haystack = fields.filter(Boolean).join(' ').toLowerCase();
-    return query.split(/\s+/).every((term) => haystack.includes(term));
+    const hay = [q.text, q.title, q.url, q.annotation].filter(Boolean).join(' ').toLowerCase();
+    return query.split(/\s+/).every((term) => hay.includes(term));
 }
 
-function escapeHtml(value) {
-    return String(value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+function sortQuotes(list) {
+    return [...list].sort(state.settings.sort_mode === 'alpha'
+        ? (a, b) => (a.text || '').localeCompare(b.text || '', undefined, { sensitivity: 'base' })
+        : (a, b) => time(b) - time(a));
 }
 
-function highlightQueryText(value, query) {
-    const termText = normalizeQuery(query);
-    if (!termText) {
-        return escapeHtml(value);
-    }
-
-    const terms = termText
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-
-    if (!terms.length) {
-        return escapeHtml(value);
-    }
-
-    const regex = new RegExp(`(${terms.join('|')})`, 'gi');
-    return escapeHtml(value).replace(regex, '<mark class="search-highlight">$1</mark>');
+function byName(a, b) {
+    return a.localeCompare(b, undefined, { sensitivity: 'base' });
 }
 
-function paginateItems(items) {
-    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-    if (currentPage > totalPages) currentPage = totalPages;
-    const start = (currentPage - 1) * pageSize;
-    return items.slice(start, start + pageSize);
-}
-
-function updatePager() {
-    const pagerRow = document.getElementById('pager-row');
-    const pagerInfo = document.getElementById('pager-info');
-    const prev = document.getElementById('pager-prev');
-    const next = document.getElementById('pager-next');
-    if (!pagerRow || !pagerInfo || !prev || !next) return;
-
-    if (currentPageType === 'all' || currentPageType === 'pageDetail' || currentPageType === 'collectionDetail' || currentPageType === 'bySiteList') {
-        pagerRow.style.display = 'flex';
-        const total = currentListItems.length;
-        const totalPages = Math.max(1, Math.ceil(total / pageSize));
-        const start = total === 0 ? 0 : (currentPage - 1) * pageSize + 1;
-        const end = Math.min(total, currentPage * pageSize);
-        pagerInfo.textContent = `${start}-${end} of ${total}`;
-        prev.disabled = currentPage <= 1;
-        next.disabled = currentPage >= totalPages;
-    } else {
-        pagerRow.style.display = 'none';
-    }
-}
-
-function changePage(delta) {
-    const totalPages = Math.max(1, Math.ceil(currentListItems.length / pageSize));
-    currentPage = Math.min(Math.max(1, currentPage + delta), totalPages);
-    if (currentPageType === 'all') {
-        renderQuoteCards(paginateItems(currentListItems));
-        updatePager();
-    } else if (currentPageType === 'pageDetail') {
-        renderPageDetailList(paginateItems(currentListItems));
-    } else if (currentPageType === 'collectionDetail') {
-        renderCollectionDetailList(currentPageMeta.name, paginateItems(currentListItems));
-    } else if (currentPageType === 'bySiteList') {
-        renderBySiteList(paginateItems(currentListItems));
-        updatePager();
-    }
-}
-
-function renderQuoteCards(quotes) {
-    const container = document.getElementById('all-quotes-list');
-    container.innerHTML = '';
-    quotes.forEach(({ snippet, index, fromCollection }) => {
-        container.appendChild(makeSnippetCard(snippet, index, fromCollection, true));
+function pageGroups() {
+    const groups = new Map();
+    state.quotes.filter(matches).forEach((q) => {
+        const key = q.url ? FF.pageKey(q.url) : '';
+        if (!groups.has(key)) groups.set(key, { key, title: q.title || q.url || 'Untitled', url: q.url, quotes: [] });
+        groups.get(key).quotes.push(q);
     });
+    const latest = (g) => Math.max(...g.quotes.map(time));
+    return [...groups.values()].sort(state.settings.sort_mode === 'alpha'
+        ? (a, b) => byName(a.title, b.title)
+        : (a, b) => latest(b) - latest(a));
 }
 
-function renderPageDetailList(items) {
-    const detailList = document.getElementById('page-detail-list');
-    if (!detailList) return;
-    detailList.innerHTML = '';
-    items.forEach(({ snippet, index, fromCollection }) => {
-        detailList.appendChild(makeSnippetCard(snippet, index, fromCollection, false, true));
-    });
-    updatePager();
+// The quotes currently listed (empty on the overview screens).
+function visibleQuotes() {
+    if (state.settingsOpen) return [];
+    if (state.detail?.type === 'annotated') return sortQuotes(annotated().filter(matches));
+    if (state.detail?.type === 'collection') return sortQuotes((state.collections[state.detail.name] || []).filter(matches));
+    if (state.detail?.type === 'page') return sortQuotes(pageGroups().find((g) => g.key === state.detail.key)?.quotes || []);
+    return state.tab === 'all' ? sortQuotes(state.quotes.filter(matches)) : [];
 }
 
-function renderCollectionDetailList(name, items) {
-    const detailList = document.getElementById('collection-detail-list');
-    if (!detailList) return;
-    detailList.innerHTML = '';
-    items.forEach(({ snippet, index, fromCollection }) => {
-        detailList.appendChild(makeSnippetCard(snippet, index, fromCollection || name, true));
-    });
-    updatePager();
-}
-
-function getItemKey(snippet, index, fromCollection) {
-    return fromCollection ? `col:${fromCollection}:${index}` : `snip:${index}`;
-}
-
-// Identity signature for a snippet (ignores annotation/index so the same quote
-// matches across the main list and any collections it has been added to).
-function snippetSignature(snippet) {
-    const o = typeof snippet === 'object' && snippet ? snippet : { text: String(snippet) };
-    return JSON.stringify([o.text || '', o.url || '', o.savedAt || '']);
-}
-
-// Collapse the same quote (now possibly in several collections) to one entry.
-// Prefer the main-list copy so card actions act on the original location.
-function dedupeBySignature(items) {
-    const seen = new Map();
-    items.forEach((item) => {
-        const sig = snippetSignature(item.snippet);
-        const existing = seen.get(sig);
-        if (!existing || (existing.fromCollection !== null && item.fromCollection === null)) {
-            seen.set(sig, item);
-        }
-    });
-    return Array.from(seen.values());
-}
-
-function enterSelectionMode() {
-    selectionMode = true;
-    selectedItems.clear();
-    const btn = document.getElementById('select-mode-btn');
-    if (btn) { btn.textContent = '✓ Selecting'; btn.style.background = '#c21b1b'; btn.style.color = '#fff'; }
-    renderCurrentTab();
-    updateHotbar();
-}
-
-function exitSelectionMode() {
-    selectionMode = false;
-    selectedItems.clear();
-    const btn = document.getElementById('select-mode-btn');
-    if (btn) { btn.textContent = 'Select'; btn.style.background = ''; btn.style.color = ''; }
-    const hotbar = document.getElementById('selection-hotbar');
-    if (hotbar) hotbar.style.display = 'none';
-    renderCurrentTab();
-}
-
-function updateHotbar() {
-    const hotbar = document.getElementById('selection-hotbar');
-    const countEl = document.getElementById('hotbar-count');
-    if (!hotbar || !countEl) return;
-    const n = selectedItems.size;
-    if (!selectionMode) { hotbar.style.display = 'none'; return; }
-    hotbar.style.display = 'flex';
-    countEl.textContent = `${n} selected`;
-
-    const selectAllBtn = document.getElementById('hotbar-select-all');
-    if (selectAllBtn) {
-        const allKeys = currentListItems.map(({ snippet, index, fromCollection }) =>
-            getItemKey(snippet, index, fromCollection)
-        );
-        const allSelected = allKeys.length > 0 && allKeys.every(key => selectedItems.has(key));
-        selectAllBtn.textContent = allSelected ? 'Deselect all' : 'Select all';
-    }
-}
-
-function toggleItemSelection(key) {
-    if (selectedItems.has(key)) selectedItems.delete(key);
-    else selectedItems.add(key);
-    syncCheckboxes();
-    updateHotbar();
-}
-
-function selectAllVisible() {
-    const allKeys = currentListItems.map(({ snippet, index, fromCollection }) =>
-        getItemKey(snippet, index, fromCollection)
-    );
-    const allSelected = allKeys.every(key => selectedItems.has(key));
-    if (allSelected) {
-        allKeys.forEach(key => selectedItems.delete(key));
-    } else {
-        allKeys.forEach(key => selectedItems.add(key));
-    }
-    syncCheckboxes();
-    updateHotbar();
-}
-
-function getSelectedItemObjects() {
-    // resolve selectedItems keys back to actual snippet objects
-    const result = [];
-    currentListItems.forEach(({ snippet, index, fromCollection }) => {
-        const key = getItemKey(snippet, index, fromCollection);
-        if (selectedItems.has(key)) result.push({ snippet, index, fromCollection, key });
-    });
-    return result;
-}
-
-function deleteSelected() {
-    if (selectedItems.size === 0) return;
-    if (!confirm(`Delete ${selectedItems.size} quote${selectedItems.size !== 1 ? 's' : ''}?`)) return;
-    const toDelete = getSelectedItemObjects();
-    chrome.storage.local.get(['saved_snippets', 'collections'], (result) => {
-        const savedSnippets = result.saved_snippets || [];
-        const collections = result.collections || {};
-        // group by collection to splice in reverse index order
-        const byCollection = {};
-        toDelete.forEach(({ index, fromCollection }) => {
-            const key = fromCollection === null ? '__main__' : fromCollection;
-            if (!byCollection[key]) byCollection[key] = [];
-            byCollection[key].push(index);
-        });
-        Object.entries(byCollection).forEach(([colKey, indices]) => {
-            indices.sort((a, b) => b - a); // splice in reverse so indices stay valid
-            if (colKey === '__main__') indices.forEach(i => savedSnippets.splice(i, 1));
-            else if (collections[colKey]) indices.forEach(i => collections[colKey].splice(i, 1));
-        });
-        chrome.storage.local.set({ saved_snippets: savedSnippets, collections }, () => {
-            selectedItems.clear();
-            exitSelectionMode();
-            loadAll();
-        });
-    });
-}
-
-function exportSelected() {
-    const items = getSelectedItemObjects();
-    if (items.length === 0) return;
-    const text = items.map(({ snippet }) => getQuoteModalText(snippet)).join('\n\n');
-    const blob = new Blob([text], { type: 'text/plain' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `quotes-${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    URL.revokeObjectURL(link.href);
-    document.body.removeChild(link);
-    exitSelectionMode();
-}
-
-function copySelected() {
-    const items = getSelectedItemObjects();
-    if (items.length === 0) return;
-
-    const modal = document.getElementById('copy-options-modal');
-    if (modal) modal.style.display = 'flex';
-}
-
-function executeCopySelected() {
-    const items = getSelectedItemObjects();
-    const includeSource = document.getElementById('copy-opt-source')?.checked;
-    const includeUrl = document.getElementById('copy-opt-url')?.checked;
-    const includeDate = document.getElementById('copy-opt-date')?.checked;
-
-    const text = items.map(({ snippet }) => {
-        const t = typeof snippet === 'object' ? snippet.text : String(snippet);
-        const title = typeof snippet === 'object' ? snippet.title : null;
-        const url = typeof snippet === 'object' ? snippet.url : null;
-        const savedAt = typeof snippet === 'object' ? snippet.savedAt : null;
-        const dateLabel = savedAt ? new Date(savedAt).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-        const lines = [
-            `"${t}"`,
-            includeSource && title ? `Source: ${title}` : null,
-            includeUrl && url ? `URL: ${url}` : null,
-            includeDate && dateLabel ? `Saved: ${dateLabel}` : null
-        ].filter(Boolean);
-        return lines.join('\n');
-    }).join('\n\n---\n\n');
-
-    copyTextToClipboard(text);
-
-    const modal = document.getElementById('copy-options-modal');
-    if (modal) modal.style.display = 'none';
-    exitSelectionMode();
-}
-
-function openMoveModalForSelected() {
-    const items = getSelectedItemObjects();
-    if (items.length === 0) return;
-    // reuse pendingMove but store array; patch confirmMove to handle array
-    pendingMove = { bulk: items };
-    const modal = document.getElementById('move-modal');
-    const options = document.getElementById('move-modal-options');
-    const title = document.getElementById('move-modal-title');
-    const cancel = document.getElementById('move-modal-cancel');
-    if (title) title.textContent = 'Move to collection';
-    if (cancel) cancel.textContent = 'Cancel';
-    options.innerHTML = '';
-    const destinations = Object.keys(allCollections).filter(name =>
-        !items.every(({ fromCollection }) => fromCollection === name)
-    );
-    if (destinations.length === 0) {
-        options.innerHTML = '<p class="empty-msg">No other destinations available.</p>';
-    } else {
-        destinations.forEach((label) => {
-            const btn = document.createElement('button');
-            btn.textContent = label;
-            btn.style.cssText = 'display:block;width:100%;padding:8px 10px;margin-bottom:6px;background:#f8f9fa;border:1px solid #dee2e6;border-radius:4px;cursor:pointer;font-size:13px;text-align:left;';
-            btn.addEventListener('mouseover', () => btn.style.background = '#e9ecef');
-            btn.addEventListener('mouseout', () => btn.style.background = '#f8f9fa');
-            btn.addEventListener('click', () => confirmBulkMove(label));
-            options.appendChild(btn);
-        });
-    }
-    modal.style.display = 'flex';
-}
-
-function confirmBulkMove(destination) {
-    const { bulk } = pendingMove;
-    chrome.storage.local.get(['saved_snippets', 'collections'], (result) => {
-        const savedSnippets = result.saved_snippets || [];
-        const collections = result.collections || {};
-        if (!collections[destination]) collections[destination] = [];
-        // group by source, splice in reverse
-        const bySource = {};
-        bulk.forEach(({ snippet, index, fromCollection }) => {
-            const key = fromCollection === null ? '__main__' : fromCollection;
-            if (!bySource[key]) bySource[key] = [];
-            bySource[key].push({ index, snippet });
-        });
-        Object.entries(bySource).forEach(([srcKey, items]) => {
-            items.sort((a, b) => b.index - a.index);
-            items.forEach(({ index, snippet }) => {
-                if (srcKey === '__main__') savedSnippets.splice(index, 1);
-                else if (collections[srcKey]) collections[srcKey].splice(index, 1);
-                collections[destination].push(snippet);
-            });
-        });
-        chrome.storage.local.set({ saved_snippets: savedSnippets, collections }, () => {
-            closeMoveModal();
-            selectedItems.clear();
-            exitSelectionMode();
-            loadAll();
-        });
-    });
-}
-
-// --- UI initialization (attach DOM listeners safely) ---
-function initUI() {
-    // Tab switching
-    document.querySelectorAll('.tab').forEach((tab) => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-            document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-            tab.classList.add('active');
-            activeTab = tab.dataset.tab;
-            currentPage = 1;
-            const page = document.getElementById(`page-${activeTab}`);
-            if (page) page.classList.add('active');
-            renderCurrentTab();
-        });
-    });
-
-    // Back button for collection detail
-    const backBtn = document.getElementById('back-btn');
-    if (backBtn) {
-        backBtn.addEventListener('click', () => {
-            const collectionDetail = document.getElementById('collection-detail');
-            const collectionsList = document.getElementById('collections-list');
-            const toolbar = document.querySelector('.toolbar');
-            if (collectionDetail) collectionDetail.style.display = 'none';
-            if (toolbar) toolbar.style.display = 'flex';
-            if (collectionsList) {
-                collectionsList.style.display = 'grid';
-            }
-            currentPageType = 'none';
-            currentListItems = [];
-            currentPageMeta = null;
-            renderCollections();
-        });
-    }
-
-    // Back button for page detail
-    const pageBack = document.getElementById('page-back-btn');
-    if (pageBack) {
-        pageBack.addEventListener('click', () => {
-            currentPage = 1;
-            currentPageMeta = null;
-            renderBySite();
-            updatePager();
-        });
-    }
-
-    // Delete collection button in collection detail view
-    const deleteCollectionBtn = document.getElementById('delete-collection-btn');
-    if (deleteCollectionBtn) {
-        deleteCollectionBtn.addEventListener('click', () => {
-            if (!currentPageMeta || currentPageMeta.type !== 'collection') return;
-            const collectionName = currentPageMeta.name;
-            if (confirm(`Delete collection "${collectionName}"? This will not delete the saved quotes.`)) {
-                chrome.storage.local.get(['collections'], (data) => {
-                    const collections = data.collections || {};
-                    delete collections[collectionName];
-                    chrome.storage.local.set({ collections }, () => {
-                        allCollections = collections;
-                        // Navigate back to collections view
-                        const collectionDetail = document.getElementById('collection-detail');
-                        const collectionsList = document.getElementById('collections-list');
-                        const toolbar = document.querySelector('.toolbar');
-                        if (collectionDetail) collectionDetail.style.display = 'none';
-                        if (toolbar) toolbar.style.display = 'flex';
-                        if (collectionsList) {
-                            collectionsList.style.display = 'grid';
-                        }
-                        currentPageType = 'none';
-                        currentListItems = [];
-                        currentPageMeta = null;
-                        renderCollections();
-                    });
-                });
-            }
-        });
-    }
-
-    // Collection popup toggle
-    const showCollectionPopup = document.getElementById('show-collection-popup');
-    const newCollectionPopup = document.getElementById('new-collection-popup');
-    const newCollectionInput = document.getElementById('new-collection-input');
-    if (showCollectionPopup && newCollectionPopup) {
-        showCollectionPopup.addEventListener('click', (e) => {
-            e.stopPropagation();
-            newCollectionPopup.classList.toggle('visible');
-            if (newCollectionPopup.classList.contains('visible') && newCollectionInput) {
-                newCollectionInput.focus();
-            }
-        });
-    }
-    document.addEventListener('click', (e) => {
-        if (newCollectionPopup && showCollectionPopup && !newCollectionPopup.contains(e.target) && e.target !== showCollectionPopup) {
-            newCollectionPopup.classList.remove('visible');
-        }
-    });
-
-    // Move modal cancellation
-    const moveCancel = document.getElementById('move-modal-cancel');
-    if (moveCancel) moveCancel.addEventListener('click', closeMoveModal);
-    const moveModal = document.getElementById('move-modal');
-    if (moveModal) {
-        moveModal.addEventListener('click', (e) => {
-            if (e.target === moveModal) closeMoveModal();
-        });
-    }
-
-    // New collection events
-    const newCollectionBtn = document.getElementById('new-collection-btn');
-    if (newCollectionBtn) {
-        newCollectionBtn.addEventListener('click', () => {
-            const input = document.getElementById('new-collection-input');
-            if (input) {
-                createCollection(input.value);
-                input.value = '';
-                const popup = document.getElementById('new-collection-popup');
-                if (popup) popup.classList.remove('visible');
-            }
-        });
-    }
-    if (newCollectionInput) {
-        newCollectionInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                createCollection(e.target.value);
-                e.target.value = '';
-                const popup = document.getElementById('new-collection-popup');
-                if (popup) popup.classList.remove('visible');
-            }
-        });
-    }
-
-    // Pager buttons (visual)
-    const pagerPrev = document.getElementById('pager-prev');
-    const pagerNext = document.getElementById('pager-next');
-    if (pagerPrev) pagerPrev.addEventListener('click', () => changePage(-1));
-    if (pagerNext) pagerNext.addEventListener('click', () => changePage(1));
-
-    const searchInput = document.getElementById('search-input');
-    if (searchInput) {
-        searchInput.value = searchQuery;
-        searchInput.addEventListener('input', (e) => {
-            searchQuery = e.target.value || '';
-            currentPage = 1;
-            renderCurrentTab();
-        });
-    }
-
-    // Settings live on their own page (settings.html) so the import file picker
-    // works reliably — opening a file dialog from an action popup closes it in Firefox.
-    const settingsBtn = document.getElementById('settings-btn');
-    if (settingsBtn) {
-        settingsBtn.addEventListener('click', () => {
-            const url = chrome.runtime.getURL('settings.html');
-            if (chrome.tabs && chrome.tabs.create) {
-                chrome.tabs.create({ url });
-            } else {
-                window.open(url, '_blank');
-            }
-        });
-    }
-
-    const quoteModalCancel = document.getElementById('quote-modal-cancel');
-    if (quoteModalCancel) quoteModalCancel.addEventListener('click', () => {
-        document.getElementById('quote-modal').style.display = 'none';
-    });
-    const quoteModalCopy = document.getElementById('quote-modal-copy');
-    if (quoteModalCopy) quoteModalCopy.addEventListener('click', () => copyQuoteFullText(currentQuoteModalSnippet));
-    const quoteModalPng = document.getElementById('quote-modal-png');
-    if (quoteModalPng) quoteModalPng.addEventListener('click', () => {
-        saveQuoteAsPng(currentQuoteModalSnippet);
-        showQuoteModalFeedback('PNG saved!');
-    });
-    const quoteModal = document.getElementById('quote-modal');
-    if (quoteModal) quoteModal.addEventListener('click', (e) => {
-        if (e.target === quoteModal) quoteModal.style.display = 'none';
-    });
-
-    // Annotation field
-    const annotationAdd = document.getElementById('quote-modal-annotation-add');
-    if (annotationAdd) annotationAdd.addEventListener('click', showAnnotationEditor);
-    const annotationDisplay = document.getElementById('quote-modal-annotation-display');
-    if (annotationDisplay) annotationDisplay.addEventListener('click', showAnnotationEditor);
-    const annotationInput = document.getElementById('quote-modal-annotation-input');
-    if (annotationInput) {
-        // Enter saves; Shift+Enter inserts a newline.
-        annotationInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                commitAnnotation();
-            }
-        });
-        // Save on blur so a note isn't lost if focus leaves the field.
-        annotationInput.addEventListener('blur', commitAnnotation);
-    }
-
-    //select mode and bulk actions
-
-    const selectModeBtn = document.getElementById('select-mode-btn');
-    if (selectModeBtn) {
-        selectModeBtn.addEventListener('click', () => {
-            if (selectionMode) exitSelectionMode();
-            else enterSelectionMode();
-        });
-    }
-    const hotbarSelectAll = document.getElementById('hotbar-select-all');
-    if (hotbarSelectAll) hotbarSelectAll.addEventListener('click', selectAllVisible);
-    const hotbarDelete = document.getElementById('hotbar-delete');
-    if (hotbarDelete) hotbarDelete.addEventListener('click', deleteSelected);
-    const hotbarExport = document.getElementById('hotbar-export');
-    if (hotbarExport) hotbarExport.addEventListener('click', exportSelected);
-    const hotbarMove = document.getElementById('hotbar-move');
-    if (hotbarMove) hotbarMove.addEventListener('click', openMoveModalForSelected);
-    const hotbarCopy = document.getElementById('hotbar-copy');
-    if (hotbarCopy) hotbarCopy.addEventListener('click', copySelected);
-
-    //copy options menu
-    const copyOptionsConfirm = document.getElementById('copy-options-confirm');
-    if (copyOptionsConfirm) copyOptionsConfirm.addEventListener('click', executeCopySelected);
-
-    const copyOptionsCancel = document.getElementById('copy-options-cancel');
-    if (copyOptionsCancel) copyOptionsCancel.addEventListener('click', () => {
-        document.getElementById('copy-options-modal').style.display = 'none';
-    });
-
-    const copyOptionsModal = document.getElementById('copy-options-modal');
-    if (copyOptionsModal) copyOptionsModal.addEventListener('click', (e) => {
-        if (e.target === copyOptionsModal) copyOptionsModal.style.display = 'none';
-    });
-
-
-    // info page modal
-
-    const infoBtn = document.getElementById('info-btn');
-    const infoModal = document.getElementById('info-modal');
-    const infoModalClose = document.getElementById('info-modal-close');
-    const infoModalDone = document.getElementById('info-modal-done');
-
-    if (infoBtn && infoModal) {
-        infoBtn.addEventListener('click', () => infoModal.style.display = 'flex');
-    }
-    if (infoModalClose && infoModal) {
-        infoModalClose.addEventListener('click', () => infoModal.style.display = 'none');
-    }
-    if (infoModalDone && infoModal) {
-        infoModalDone.addEventListener('click', () => infoModal.style.display = 'none');
-    }
-    if (infoModal) {
-        infoModal.addEventListener('click', (e) => {
-            if (e.target === infoModal) infoModal.style.display = 'none';
-        });
-    }
-}
-
-// --- All Quotes page ---
-
-function renderAllQuotes() {
-    const container = document.getElementById('all-quotes-list');
-    container.innerHTML = '';
-    const collectionNames = Object.keys(allCollections);
-
-    const allQuotes = dedupeBySignature([
-        ...allSnippets.map((snippet, index) => ({ snippet, index, fromCollection: null })),
-        ...collectionNames.flatMap(name =>
-            allCollections[name].map((snippet, index) => ({ snippet, index, fromCollection: name }))
-        )
-    ]);
-
-    const filteredQuotes = allQuotes.filter((item) => quoteMatchesQuery(item.snippet, normalizeQuery(searchQuery)));
-    const sortedQuotes = sortQuoteItems(filteredQuotes);
-
-    if (sortedQuotes.length === 0) {
-        currentPageType = 'none';
-        currentListItems = [];
-        container.innerHTML = `<p class="empty-msg">${searchQuery ? 'No saved quotes match your search.' : 'No saved quotes yet.'}</p>`;
-        updatePager();
-        return;
-    }
-
-    currentPageType = 'all';
-    currentListItems = sortedQuotes;
-    // Do not reset currentPage here so actions (move/delete) keep the user on the
-    // same page; paginateItems() clamps it if the list shrank. Explicit navigation
-    // (tab switch, search, sort) resets the page on its own.
-    renderQuoteCards(paginateItems(sortedQuotes));
-    updatePager();
-}
-
-// --- By Website page ---
-
-function renderBySite() {
-    const container = document.getElementById('by-site-list');
-    const detail = document.getElementById('page-detail');
-    if (detail) detail.style.display = 'none';
-    if (container) container.style.display = 'block';
-
-    // Build list of pages (grouped by URL/title)
-    const collectionNames = Object.keys(allCollections);
-    const allQuotes = dedupeBySignature([
-        ...allSnippets.map((snippet, index) => ({ snippet, index, fromCollection: null })),
-        ...collectionNames.flatMap(name =>
-            allCollections[name].map((snippet, index) => ({ snippet, index, fromCollection: name }))
-        )
-    ]);
-
-    currentPageMeta = null;
-
-    const filteredQuotes = allQuotes.filter((item) => quoteMatchesQuery(item.snippet, normalizeQuery(searchQuery)));
-    if (filteredQuotes.length === 0) {
-        currentPageType = 'none';
-        currentListItems = [];
-        container.innerHTML = '<p class="empty-msg">No saved quotes match your search.</p>';
-        return;
-    }
-
-    const pages = {}; // key: url (or generated key), value: { title, url, items[] }
-    filteredQuotes.forEach((item) => {
-        const url = typeof item.snippet === 'object' ? item.snippet.url || '__no_url__' : '__no_url__';
-        const title = typeof item.snippet === 'object' ? item.snippet.title || url : (typeof item.snippet === 'string' ? '' : '');
-        const key = url;
-        if (!pages[key]) pages[key] = { title, url, items: [] };
-        pages[key].items.push(item);
-    });
-
-    const sortedGroups = sortPageGroups(Object.values(pages));
-    currentPageType = 'bySiteList';
-    currentListItems = sortedGroups;
-    renderBySiteList(paginateItems(sortedGroups));
-}
-
-function renderBySiteList(groups) {
-    const container = document.getElementById('by-site-list');
-    if (!container) return;
-    container.innerHTML = '';
-    // Render each page as a card: title + count
-    groups.forEach((p) => {
-        const card = document.createElement('div');
-        card.className = 'page-item fade';
-        const meta = document.createElement('div');
-        meta.className = 'meta';
-        const titleDiv = document.createElement('div');
-        titleDiv.className = 'title';
-        titleDiv.textContent = p.title || p.url;
-        const countDiv = document.createElement('div');
-        countDiv.className = 'count';
-        countDiv.textContent = `${p.items.length} Highlight${p.items.length!==1?'s':''}`;
-        meta.appendChild(titleDiv);
-        meta.appendChild(countDiv);
-        const chev = document.createElement('div');
-        chev.className = 'chev';
-        chev.textContent = '›';
-        card.appendChild(meta);
-        card.appendChild(chev);
-        card.addEventListener('click', () => openPageDetail(p.url, p.title || p.url, p.items));
-        container.appendChild(card);
-    });
-}
-
-function openPageDetail(url, title, items) {
-    const listContainer = document.getElementById('by-site-list');
-    const detail = document.getElementById('page-detail');
-    const detailTitle = document.getElementById('page-detail-title');
-
-    if (!detail || !detailTitle) return;
-    const sortedItems = sortQuoteItems(items);
-    currentPageType = 'pageDetail';
-    currentListItems = sortedItems;
-    currentPageMeta = { type: 'page', url, title, items: sortedItems };
-    currentPage = 1;
-
-    listContainer.style.display = 'none';
-    detail.style.display = 'flex';
-    detailTitle.innerHTML = '';
-    const titleLink = document.createElement('a');
-    titleLink.className = 'title-link';
-    titleLink.href = url || '#';
-    titleLink.target = '_blank';
-    titleLink.rel = 'noopener';
-    titleLink.textContent = `${items.length} Highlights in ${title}`;
-    // make page title link less prominent (unbolded); CSS handles hover color
-    titleLink.style.color = '#111';
-    titleLink.style.fontWeight = '700';
-    titleLink.style.font = 'Arial, sans-serif';
-    detailTitle.appendChild(titleLink);
-
-    renderPageDetailList(paginateItems(items));
-}
-
-
-// --- Collections page ---
-
-function renderCollections() {
-    const collectionsPage = document.getElementById('collections-list');
-    const detailView = document.getElementById('collection-detail');
-    const toolbar = document.querySelector('.toolbar');
-
-    currentPageType = 'none';
-    currentListItems = [];
-    currentPageMeta = null;
-
-    if (toolbar) toolbar.style.display = 'flex';
-    collectionsPage.style.display = 'grid';
-    detailView.style.display = 'none';
-    collectionsPage.innerHTML = '';
-
-    const names = Object.keys(allCollections);
-    const filteredNames = names.filter((name) => {
-        if (!searchQuery) return true;
-        const lowerName = name.toLowerCase();
-        if (lowerName.includes(searchQuery.toLowerCase())) return true;
-        return (allCollections[name] || []).some((snippet) => quoteMatchesQuery(snippet, normalizeQuery(searchQuery)));
-    });
-    const sortedNames = sortCollections(filteredNames);
-
-    if (sortedNames.length === 0) {
-        collectionsPage.innerHTML = '<p class="empty-msg">No collections yet. Add one above.</p>';
-        return;
-    }
-
-    sortedNames.forEach((name) => {
-        const card = document.createElement('div');
-        card.className = 'collection-card fade';
-
-        const actionsDiv = document.createElement('div');
-        actionsDiv.className = 'card-actions';
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'icon-btn delete-collection-btn';
-        deleteBtn.title = 'Delete collection';
-        deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
-        actionsDiv.appendChild(deleteBtn);
-
-        const meta = document.createElement('div');
-        meta.className = 'meta';
-        const titleDiv = document.createElement('div');
-        titleDiv.className = 'title';
-        titleDiv.textContent = name;
-        const countDiv = document.createElement('div');
-        countDiv.className = 'count';
-        countDiv.textContent = `${allCollections[name].length} Highlight${allCollections[name].length!==1?'s':''}`;
-        meta.appendChild(titleDiv);
-        meta.appendChild(countDiv);
-
-        const chev = document.createElement('div');
-        chev.className = 'chev';
-        chev.textContent = '›';
-
-        card.appendChild(actionsDiv);
-        card.appendChild(meta);
-        card.appendChild(chev);
-
-        deleteBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            deleteCollection(name);
-        });
-
-        card.addEventListener('click', () => openCollectionDetail(name));
-        collectionsPage.appendChild(card);
-    });
-
-    updatePager();
-}
-
-function openCollectionDetail(name) {
-    const collectionsPage = document.getElementById('collections-list');
-    const newCollectionRow = document.querySelector('.toolbar');
-    const detailView = document.getElementById('collection-detail');
-    const detailTitle = document.getElementById('collection-detail-title');
-
-    const filteredSnippets = (allCollections[name] || []).map((snippet, index) => ({ snippet, index, fromCollection: name }))
-        .filter((item) => quoteMatchesQuery(item.snippet, normalizeQuery(searchQuery)));
-    const sortedSnippets = sortQuoteItems(filteredSnippets);
-    currentPageType = 'collectionDetail';
-    currentListItems = sortedSnippets;
-    currentPageMeta = { type: 'collection', name, items: sortedSnippets };
-    currentPage = 1;
-
-    collectionsPage.style.display = 'none';
-    if (newCollectionRow) newCollectionRow.style.display = 'none';
-    detailView.style.display = 'flex';
-    detailTitle.textContent = name;
-
-    if (sortedSnippets.length === 0) {
-        const detailList = document.getElementById('collection-detail-list');
-        if (detailList) {
-            detailList.innerHTML = `<p class="empty-msg">${searchQuery ? 'No saved quotes match your search in this collection.' : 'No quotes in this collection yet.'}</p>`;
-        }
-        updatePager();
-        return;
-    }
-
-    renderCollectionDetailList(name, paginateItems(sortedSnippets));
-}
-
-
-
-// --- Move Modal ---
-
-let pendingMove = null; // { snippet, index, fromCollection }
-
-function openMoveModal(snippet, index, fromCollection) {
-    pendingMove = { snippet, index, fromCollection };
-
-    const modal = document.getElementById('move-modal');
-    const options = document.getElementById('move-modal-options');
-    const title = document.getElementById('move-modal-title');
-    const cancel = document.getElementById('move-modal-cancel');
-    options.innerHTML = '';
-
-    if (title) title.textContent = 'Add to collections';
-    if (cancel) cancel.textContent = 'Done';
-
-    const names = Object.keys(allCollections);
-    if (names.length === 0) {
-        options.innerHTML = '<p class="empty-msg">No collections yet.</p>';
-    } else {
+// Delete quotes everywhere, or only take them out of one collection. Both can be undone.
+async function removeQuotes(ids, fromCollection = null) {
+    const gone = new Set(ids);
+    const removed = await FF.mutate((data) => {
+        const memberships = [];
+        const names = fromCollection ? [fromCollection] : Object.keys(data.collections);
         names.forEach((name) => {
-            const btn = document.createElement('button');
-            btn.textContent = name;
-            btn.dataset.collection = name;
-            btn.style.cssText = 'display:block; width:100%; padding:8px 10px; margin-bottom:6px; border-radius:4px; cursor:pointer; font-size:13px; text-align:left;';
-            btn.addEventListener('click', () => toggleCollectionMembership(name));
-            options.appendChild(btn);
+            const list = data.collections[name] || [];
+            list.filter((q) => gone.has(q.id)).forEach((q) => memberships.push({ name, q }));
+            data.collections[name] = list.filter((q) => !gone.has(q.id));
         });
-        styleMoveModalButtons();
-    }
-
-    modal.style.display = 'flex';
-}
-
-// Paint each collection button: red when the current quote is a member, plain otherwise.
-function styleMoveModalButtons() {
-    if (!pendingMove) return;
-    const sig = snippetSignature(pendingMove.snippet);
-    document.querySelectorAll('#move-modal-options button[data-collection]').forEach((btn) => {
-        const name = btn.dataset.collection;
-        const members = allCollections[name] || [];
-        const selected = members.some((s) => snippetSignature(s) === sig);
-        if (selected) {
-            btn.style.background = '#c21b1b';
-            btn.style.color = '#fff';
-            btn.style.border = '1px solid #c21b1b';
-            btn.style.fontWeight = '600';
-        } else {
-            btn.style.background = '#f8f9fa';
-            btn.style.color = '#333';
-            btn.style.border = '1px solid #dee2e6';
-            btn.style.fontWeight = '400';
+        let quotes = [];
+        if (!fromCollection) {
+            quotes = data.saved_snippets.filter((q) => gone.has(q.id));
+            data.saved_snippets = data.saved_snippets.filter((q) => !gone.has(q.id));
         }
+        return { quotes, memberships };
     });
-}
-
-// Add the quote to a collection if absent, remove it if present. Applies instantly.
-function toggleCollectionMembership(name) {
-    if (!pendingMove) return;
-    const sig = snippetSignature(pendingMove.snippet);
-    chrome.storage.local.get(['collections'], (result) => {
-        const collections = result.collections || {};
-        if (!collections[name]) collections[name] = [];
-        const idx = collections[name].findIndex((s) => snippetSignature(s) === sig);
-        if (idx >= 0) {
-            collections[name].splice(idx, 1);
-        } else {
-            const copy = typeof pendingMove.snippet === 'object'
-                ? { ...pendingMove.snippet }
-                : { text: String(pendingMove.snippet) };
-            collections[name].push(copy);
-        }
-        chrome.storage.local.set({ collections }, () => {
-            allCollections = collections;
-            styleMoveModalButtons();
-            renderCurrentTab();
+    const what = plural(ids.length, 'quote');
+    toast(fromCollection ? `Removed ${what} from ${fromCollection}` : `Deleted ${what}`, () => FF.mutate((data) => {
+        removed.quotes.forEach((q) => {
+            if (!data.saved_snippets.some((s) => s.id === q.id)) data.saved_snippets.push(q);
         });
+        removed.memberships.forEach(({ name, q }) => {
+            if (!FF.has(data.collections, name)) data.collections[name] = [];
+            if (!data.collections[name].some((s) => s.id === q.id)) data.collections[name].push(q);
+        });
+    }));
+}
+
+function toggleMembership(name, quote) {
+    return FF.mutate((data) => {
+        if (!FF.has(data.collections, name)) data.collections[name] = [];
+        const list = data.collections[name];
+        const i = list.findIndex((q) => q.id === quote.id);
+        if (i >= 0) list.splice(i, 1);
+        else list.push({ ...(data.saved_snippets.find((q) => q.id === quote.id) || quote) });
+        return i < 0;
     });
 }
 
-function deleteSnippet(index, fromCollection) {
-    chrome.storage.local.get(['saved_snippets', 'collections'], (result) => {
-        const savedSnippets = result.saved_snippets || [];
-        const collections = result.collections || {};
+async function createCollection(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name || name === '__proto__') return null;
+    if (isReserved(name)) {
+        toast(`"${ANNOTATED}" fills itself from your notes`);
+        return null;
+    }
+    const created = await FF.mutate((data) => {
+        if (FF.has(data.collections, name)) return false;
+        data.collections[name] = [];
+        return true;
+    });
+    if (!created) toast(`"${name}" already exists`);
+    return created ? name : null;
+}
 
-        if (fromCollection === null) {
-            savedSnippets.splice(index, 1);
-        } else if (collections[fromCollection]) {
-            collections[fromCollection].splice(index, 1);
-        }
+async function deleteCollection(name) {
+    const ok = await confirmDialog(`Delete collection "${name}"?`, 'The quotes inside stay in your library.', 'Delete');
+    if (!ok) return;
+    const list = await FF.mutate((data) => {
+        const old = data.collections[name] || [];
+        delete data.collections[name];
+        if (data.focus_session?.collection === name) data.focus_session = null;
+        return old;
+    });
+    if (state.detail?.name === name) navigate({ detail: null });
+    toast(`Deleted "${name}"`, () => FF.mutate((data) => { data.collections[name] = list; }));
+}
 
-        chrome.storage.local.set({ saved_snippets: savedSnippets, collections }, () => loadAll());
+// ---- Feedback and dialogs ---------------------------------------------------
+
+let toastTimer;
+function toast(message, undo) {
+    const el = $('toast');
+    el.replaceChildren(h('span', { text: message }));
+    if (undo) {
+        el.append(h('button', {
+            type: 'button', text: 'Undo',
+            onclick: async () => { el.classList.remove('visible'); await undo(); }
+        }));
+    }
+    el.classList.add('visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('visible'), undo ? 5000 : 1800);
+}
+
+let onModalClose = null;
+function openModal(dialog, onClose) {
+    closeModal();
+    $('modal').replaceChildren(dialog);
+    $('modal').hidden = false;
+    onModalClose = onClose || null;
+}
+
+function closeModal() {
+    const done = onModalClose;
+    onModalClose = null;
+    if (done) done();
+    $('modal').hidden = true;
+    $('modal').replaceChildren();
+}
+
+function confirmDialog(title, message, action) {
+    return new Promise((resolve) => {
+        let answer = false;
+        openModal(h('div', { class: 'dialog' },
+            h('h3', { text: title }),
+            h('p', { text: message }),
+            h('div', { class: 'btn-row' },
+                h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: closeModal }),
+                h('button', { class: 'btn primary', type: 'button', text: action, onclick: () => { answer = true; closeModal(); } }))
+        ), () => resolve(answer));
     });
 }
 
-function syncCheckboxes() {
-    document.querySelectorAll('.snippet-card[data-sel-key]').forEach((card) => {
-        const cb = card.querySelector('.sel-checkbox');
-        if (cb) cb.checked = selectedItems.has(card.dataset.selKey);
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (e) {
+        const area = h('textarea', { value: text });
+        document.body.append(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+    }
+}
+
+function fullText(q, opts = { source: true, url: true, date: true }) {
+    return [
+        `"${q.text}"`,
+        q.annotation ? `Note: ${q.annotation}` : null,
+        opts.source && q.title ? `Source: ${q.title}` : null,
+        opts.url && /^https?:|^file:/.test(q.url || '') ? `URL: ${q.url}` : null,
+        opts.date && q.savedAt ? `Saved: ${dateLabel(q.savedAt)}` : null
+    ].filter(Boolean).join('\n');
+}
+
+// ---- Rendering --------------------------------------------------------------
+
+function marked(text) {
+    const terms = state.query.trim().split(/\s+/).filter(Boolean)
+        .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const fragment = document.createDocumentFragment();
+    if (!terms.length) {
+        fragment.append(String(text || ''));
+        return fragment;
+    }
+    // split() with a capture group puts the matches at the odd positions.
+    String(text || '').split(new RegExp(`(${terms.join('|')})`, 'gi')).forEach((part, i) => {
+        fragment.append(i % 2 ? h('mark', { class: 'search-highlight', text: part }) : part);
+    });
+    return fragment;
+}
+
+function sourceHref(q) {
+    const url = FF.safeUrl(q.url);
+    if (!q.pdf) return url;
+    const viewer = chrome.runtime.getURL('viewer.html');
+    const file = url.startsWith('fireflypdf:') ? '' : `file=${encodeURIComponent(url)}&`;
+    return `${viewer}?${file}q=${encodeURIComponent(q.id)}`;
+}
+
+function sourceLabel(q) {
+    const label = q.title || q.url || '';
+    return q.pdf ? `${label} · p. ${q.pdf.anchors[0]?.page}` : label;
+}
+
+function actionButton(icon, title, run, extraClass = '') {
+    return h('button', {
+        type: 'button', class: `icon-btn ${extraClass}`, title, 'aria-label': title, icon: ICONS[icon],
+        onclick: (e) => { e.stopPropagation(); run(); }
     });
 }
 
-function makeSnippetCard(snippet, index, fromCollection, allowLink = true, hideTitle = false) {
-    const key = getItemKey(snippet, index, fromCollection);
-    const snippetText = typeof snippet === 'object' ? snippet.text : snippet;
-    const snippetUrl = typeof snippet === 'object' ? snippet.url : null;
-    const snippetTitle = typeof snippet === 'object' ? snippet.title : null;
+let painting = null; // true/false while drag-selecting
 
-    const card = document.createElement('div');
-    card.className = 'snippet-card fade';
-    card.dataset.selKey = key;
+function paint(card, id, on) {
+    if (on) state.selected.add(id);
+    else state.selected.delete(id);
+    card.querySelector('.sel-checkbox').checked = on;
+    updateHotbar();
+}
 
-    const body = document.createElement('div');
-    body.className = 'snippet-body';
-    body.style.cursor = 'pointer';
-    body.addEventListener('click', (e) => {
-        if (selectionMode) {
-            e.stopPropagation();
-            if (dragDidMove) return; // drag just ended, don't double-toggle
-            toggleItemSelection(key);
-            syncCheckboxes();
-            return;
-        }
-        openQuoteModal(snippet);
-    });
+function quoteCard(q, showTitle) {
+    const card = h('article', { class: 'snippet-card', tabIndex: 0, 'data-id': q.id });
+    const quickName = quicksaveName();
+    const quick = inCollection(quickName, q.id);
+    const detail = state.detail;
 
-    const text = document.createElement('div');
-    text.className = 'snippet-text';
-    text.innerHTML = highlightQueryText(snippetText, searchQuery);
-    body.appendChild(text);
-
-    if (!hideTitle) {
-        if (snippetUrl && allowLink) {
-            // show small title above the snippet text (site/title) as a clickable header
-            const titleEl = document.createElement('a');
-            titleEl.addEventListener('click', (e) => e.stopPropagation());
-                titleEl.className = 'snippet-title title-link';
-            let hostLabel = snippetTitle;
-            if (!hostLabel) {
-                try {
-                    hostLabel = (new URL(snippetUrl)).hostname;
-                } catch (e) {
-                    hostLabel = snippetUrl;
-                }
-            }
-            titleEl.innerHTML = highlightQueryText(hostLabel, searchQuery);
-            titleEl.href = snippetUrl;
-            titleEl.target = '_blank';
-            titleEl.rel = 'noopener';
-            body.insertBefore(titleEl, text);
-        } else if (snippetTitle) {
-            const titleEl = document.createElement('div');
-            titleEl.className = 'snippet-title';
-            titleEl.innerHTML = highlightQueryText(snippetTitle, searchQuery);
-            body.insertBefore(titleEl, text);
-        }
+    let title = null;
+    if (showTitle && state.settings.title_mode !== 'never' && sourceLabel(q)) {
+        card.classList.add('has-title');
+        const href = sourceHref(q);
+        const found = state.query && (q.title || '').toLowerCase().includes(state.query.trim().toLowerCase());
+        title = h(href ? 'a' : 'span', {
+            class: `snippet-title${found ? ' match' : ''}`, href: href || null, target: '_blank', rel: 'noopener',
+            onclick: (e) => e.stopPropagation()
+        }, marked(sourceLabel(q)));
     }
 
-    card.appendChild(body);
+    const inDetail = detail?.type === 'collection';
+    const actions = state.selecting ? null : h('div', { class: 'card-actions' },
+        actionButton('star', quick ? `Remove from ${quickName}` : `Quicksave to ${quickName}`, async () => {
+            const added = await toggleMembership(quickName, q);
+            toast(added ? `Saved to ${quickName}` : `Removed from ${quickName}`);
+        }, quick ? 'filled' : ''),
+        actionButton('copy', 'Copy text', async () => {
+            await copyText(q.text);
+            const tip = card.querySelector('.copy-tooltip');
+            tip.classList.add('visible');
+            setTimeout(() => tip.classList.remove('visible'), 1200);
+        }),
+        actionButton('folder', 'Add to collections', () => openCollectionsModal(q)),
+        inDetail
+            ? actionButton('remove', 'Remove from this collection', () => removeQuotes([q.id], detail.name))
+            : actionButton('trash', 'Delete', () => removeQuotes([q.id])));
 
-   if (selectionMode) {
-        card.dataset.selKey = key;
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.className = 'sel-checkbox';
-        cb.checked = selectedItems.has(key);
-        cb.style.cssText = 'position:absolute;left:10px;top:50%;transform:translateY(-50%);width:16px;height:16px;accent-color:#c21b1b;cursor:pointer;z-index:1;';
-        cb.addEventListener('click', (e) => { e.stopPropagation(); });
-        cb.addEventListener('change', (e) => { e.stopPropagation(); toggleItemSelection(key); });
-        card.style.paddingLeft = '36px';
-        card.style.position = 'relative';
-        card.insertBefore(cb, card.firstChild);
-        initDragSelection(card, key);
+    card.append(...[title, actions, h('div', { class: 'snippet-text' }, marked(q.text))].filter(Boolean));
+
+    const flags = h('div', { class: 'card-flags' });
+    if (quick) flags.append(h('span', { title: `In ${quickName}`, icon: ICONS.star.replace('<svg', '<svg class="filled"') }));
+    if ((q.annotation || '').trim()) flags.append(h('span', { title: 'Has annotation', icon: ICONS.pen }));
+    card.append(flags, h('div', { class: 'copy-tooltip', text: 'Copied!' }));
+
+    if (state.selecting) {
+        const on = state.selected.has(q.id);
+        card.classList.add('selecting');
+        card.prepend(h('input', { type: 'checkbox', class: 'sel-checkbox', checked: on, tabIndex: -1 }));
+        card.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || e.target.closest('a')) return;
+            e.preventDefault();
+            painting = !state.selected.has(q.id);
+            paint(card, q.id, painting);
+        });
+        card.addEventListener('mouseenter', () => { if (painting !== null) paint(card, q.id, painting); });
+        card.addEventListener('keydown', (e) => {
+            if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); paint(card, q.id, !state.selected.has(q.id)); }
+        });
+    } else {
+        card.addEventListener('click', () => openQuoteModal(q));
+        card.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === card) openQuoteModal(q); });
     }
-
-    // Icon actions (folder/move and trash/delete) in upper-right
-    const actions = document.createElement('div');
-    actions.className = 'card-actions';
-
-    const moveIcon = document.createElement('button');
-    moveIcon.className = 'icon-btn';
-    moveIcon.title = 'Move';
-    moveIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
-    moveIcon.addEventListener('click', (e) => { e.stopPropagation(); openMoveModal(snippet, index, fromCollection); });
-
-    const copyIcon = document.createElement('button');
-    copyIcon.className = 'icon-btn';
-    copyIcon.title = 'Copy text';
-    copyIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
-    copyIcon.addEventListener('click', (e) => {
-        e.stopPropagation();
-        copyTextToClipboard(snippetText);
-        const tooltip = card.querySelector('.copy-tooltip');
-        if (tooltip) {
-            tooltip.classList.add('visible');
-            clearTimeout(tooltip.hideTimeout);
-            tooltip.hideTimeout = setTimeout(() => tooltip.classList.remove('visible'), 1200);
-        }
-    });
-
-    const deleteIcon = document.createElement('button');
-    deleteIcon.className = 'icon-btn';
-    deleteIcon.title = 'Delete';
-    deleteIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
-    deleteIcon.addEventListener('click', (e) => { e.stopPropagation(); deleteSnippet(index, fromCollection); });
-
-    actions.appendChild(copyIcon);
-    actions.appendChild(moveIcon);
-    actions.appendChild(deleteIcon);
-    card.appendChild(actions);
-
-    const tooltip = document.createElement('div');
-    tooltip.className = 'copy-tooltip';
-    tooltip.textContent = 'Copied!';
-    card.appendChild(tooltip);
-
-    // Small red pen in the bottom-right marks quotes that have an annotation.
-    const hasAnnotation = typeof snippet === 'object' && snippet && String(snippet.annotation || '').trim();
-    if (hasAnnotation) {
-        const noteFlag = document.createElement('div');
-        noteFlag.className = 'card-annotation-flag';
-        noteFlag.title = 'Has annotation';
-        noteFlag.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path></svg>';
-        noteFlag.style.cssText = 'position:absolute; right:8px; bottom:5px; color:#c21b1b; pointer-events:none; display:inline-flex; align-items:center; justify-content:center;';
-        card.appendChild(noteFlag);
-    }
-
     return card;
 }
 
-function closeMoveModal() {
-    document.getElementById('move-modal').style.display = 'none';
-    pendingMove = null;
-}
-
-
-
-function createCollection(name) {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    if (allCollections[trimmed]) {
-        alert(`"${trimmed}" already exists.`);
+let observer = null;
+function quoteList(view, quotes, showTitle) {
+    const list = h('div');
+    if (pageSize()) {
+        paged(quotes).forEach((q) => list.append(quoteCard(q, showTitle)));
+        view.append(list);
         return;
     }
-    const collections = { ...allCollections, [trimmed]: [] };
-    chrome.storage.local.set({ collections }, () => loadAll());
+    const sentinel = h('div', { class: 'sentinel' });
+    let shown = 0;
+    const more = (upTo) => {
+        const next = quotes.slice(shown, upTo);
+        next.forEach((q) => list.append(quoteCard(q, showTitle)));
+        shown += next.length;
+    };
+    more(state.limit);
+    view.append(list, sentinel);
+    observer = new IntersectionObserver(([entry]) => {
+        if (entry.isIntersecting && shown < quotes.length) {
+            state.limit += PAGE_STEP;
+            more(state.limit);
+        }
+    }, { root: view, rootMargin: '300px' });
+    observer.observe(sentinel);
 }
 
-function deleteCollection(name) {
-    if (!name || !allCollections[name]) return;
-    const confirmed = confirm(`Delete collection "${name}"? This will remove the collection but keep its saved snippets.`);
-    if (!confirmed) return;
-    const collections = { ...allCollections };
-    delete collections[name];
-    chrome.storage.local.set({ collections }, () => loadAll());
+const empty = (text) => h('p', { class: 'empty-msg', text });
+
+function row(className, onOpen, ...children) {
+    return h('div', {
+        class: className, tabIndex: 0, onclick: onOpen,
+        onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onOpen(); }
+    }, ...children);
 }
 
-function getQuoteModalText(snippet) {
-    const text = typeof snippet === 'object' ? snippet.text : String(snippet);
-    const url = typeof snippet === 'object' ? snippet.url : '';
-    const title = typeof snippet === 'object' ? snippet.title : '';
-    const savedAt = typeof snippet === 'object' ? snippet.savedAt : null;
-    const annotation = typeof snippet === 'object' ? snippet.annotation : '';
-    const dateLabel = savedAt ? new Date(savedAt).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-    const lines = [`"${text}"`, annotation ? `Note: ${annotation}` : null, '', title ? `Source: ${title}` : null, url ? `URL: ${url}` : null, dateLabel ? `Saved: ${dateLabel}` : null].filter(Boolean);
-    return lines.join('\n');
+const meta = (title, count, extra) => h('div', { class: 'meta' },
+    h('div', { class: 'title' }, marked(title)), h('div', { class: 'count', text: count }), extra);
+
+function detailHead(title, extra) {
+    return h('div', { class: 'detail-head' },
+        h('button', { type: 'button', class: 'btn', text: '← Back', onclick: () => navigate({ detail: null }) }),
+        h('h2', {}, title), extra);
 }
 
-function showQuoteModalFeedback(message) {
-    const tooltip = document.getElementById('quote-modal-tooltip');
-    if (!tooltip) return;
-    tooltip.textContent = message;
-    tooltip.style.opacity = '1';
-    clearTimeout(tooltip.hideTimeout);
-    tooltip.hideTimeout = setTimeout(() => {
-        tooltip.style.opacity = '0';
-    }, 1400);
-}
-
-function copyTextToClipboard(text) {
-    if (!text) return;
-    if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).catch(() => {
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            textarea.style.position = 'fixed';
-            textarea.style.left = '-9999px';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-        });
+function renderPages(view) {
+    const groups = pageGroups();
+    if (state.detail) {
+        const group = groups.find((g) => g.key === state.detail.key);
+        if (!group) {
+            view.append(detailHead(''), empty('Nothing left to show for this page.'));
+            return;
+        }
+        const q = group.quotes[0];
+        const href = q.pdf ? sourceHref(q).replace(/[?&]q=[^&]*$/, '') : FF.safeUrl(group.url);
+        view.append(detailHead(h(href ? 'a' : 'span', {
+            href: href || null, target: '_blank', rel: 'noopener',
+            text: `${plural(group.quotes.length, 'Highlight')} in ${group.title}`
+        })));
+        quoteList(view, sortQuotes(group.quotes), false);
         return;
     }
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.left = '-9999px';
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
+    if (!groups.length) return view.append(empty(state.query ? 'No saved quotes match your search.' : 'No saved quotes yet.'));
+    paged(groups).forEach((g) => view.append(row('page-item', () => navigate({ detail: { type: 'page', key: g.key } }),
+        meta(g.title, plural(g.quotes.length, 'Highlight')), h('div', { class: 'chev', text: '›' }))));
 }
 
-function copyQuoteFullText(snippet) {
-    if (!snippet) return;
-    const text = getQuoteModalText(snippet);
-    copyTextToClipboard(text);
-    showQuoteModalFeedback('Copied!');
+function renderCollections(view) {
+    if (state.detail?.type === 'annotated') {
+        view.append(detailHead(ANNOTATED));
+        const notes = sortQuotes(annotated().filter(matches));
+        if (notes.length) quoteList(view, notes, true);
+        else view.append(empty(state.query ? 'No annotated quotes match your search.' : 'Add an annotation to any quote and it appears here automatically.'));
+        return;
+    }
+    if (state.detail) {
+        const name = state.detail.name;
+        if (!FF.has(state.collections, name)) {
+            state.detail = null;
+            return renderCollections(view);
+        }
+        view.append(detailHead(name, name === 'favorites' ? null : h('button', {
+            type: 'button', class: 'btn', title: 'Delete collection', icon: ICONS.trash, onclick: () => deleteCollection(name)
+        })));
+        const quotes = sortQuotes(state.collections[name].filter(matches));
+        if (!quotes.length) return view.append(empty(state.query ? 'No quotes in this collection match your search.' : 'No quotes in this collection yet.'));
+        quoteList(view, quotes, true);
+        return;
+    }
+
+    const input = h('input', { class: 'text-input', placeholder: 'New collection name...', 'aria-label': 'New collection name' });
+    view.append(h('form', {
+        class: 'new-collection',
+        onsubmit: async (e) => { e.preventDefault(); if (await createCollection(input.value)) input.value = ''; }
+    }, input, h('button', { class: 'btn primary', type: 'submit', text: 'Create' })));
+
+    const query = state.query.trim().toLowerCase();
+    const latest = (name) => Math.max(0, ...state.collections[name].map(time));
+    const names = Object.keys(state.collections)
+        .filter((n) => !query || n.toLowerCase().includes(query) || state.collections[n].some(matches))
+        .sort(state.settings.sort_mode === 'alpha' ? byName : (a, b) => latest(b) - latest(a));
+    const notes = annotated();
+    const showNotes = !query || ANNOTATED.toLowerCase().includes(query) || notes.some(matches);
+    if (!names.length && !showNotes) return view.append(empty('No collections match your search.'));
+
+    const grid = h('div', { id: 'collections-list' });
+    if (showNotes) {
+        grid.append(row('collection-card', () => navigate({ detail: { type: 'annotated' } }),
+            meta(ANNOTATED, plural(notes.length, 'Highlight'), h('div', { class: 'badge', text: 'Automatic' })),
+            h('div', { class: 'chev', text: '›' })));
+    }
+    names.forEach((name) => {
+        const badges = [
+            name === quicksaveName() ? 'Quicksave' : null,
+            name === state.settings.focus_session?.collection ? 'Focus' : null
+        ].filter(Boolean).join(' · ');
+        grid.append(row('collection-card', () => navigate({ detail: { type: 'collection', name } }),
+            meta(name, plural(state.collections[name].length, 'Highlight'), badges ? h('div', { class: 'badge', text: badges }) : null),
+            h('div', { class: 'chev', text: '›' }),
+            name === 'favorites' ? null : actionButton('trash', 'Delete collection', () => deleteCollection(name), 'remove')));
+    });
+    view.append(grid);
 }
 
-// Settings (export/import/sort/highlight color/reset) now live on settings.html /
-// settings.js, opened in their own tab so the import file picker works in Firefox.
+const SWATCHES = ['#e74c3c', '#3498db', '#ffd54f', '#66bb6a', '#ff8a65', '#f06292', '#9575cd', '#ffffff', '#000000'];
+const THEME_PREVIEWS = {
+    default: ['#ffffff', '#c21b1b'], dark: ['#1f1f1f', '#c21b1b'], 'dark-blue': ['#1d1f23', '#2563eb'],
+    midnight: ['#161e33', '#5b5bd6'], sepia: ['#fbf6ea', '#9a4a24'], forest: ['#ffffff', '#2f6b3f']
+};
 
-function wrapCanvasText(ctx, text, maxWidth) {
-    const words = text.split(' ');
-    const lines = [];
-    let currentLine = '';
-    words.forEach((word) => {
-        const testLine = currentLine ? `${currentLine} ${word}` : word;
-        const width = ctx.measureText(testLine).width;
-        if (width > maxWidth && currentLine) {
-            lines.push(currentLine);
-            currentLine = word;
-        } else {
-            currentLine = testLine;
+function select(key, options, value) {
+    return h('select', { id: `setting-${key}`, onchange: (e) => setSetting(key, e.target.value) },
+        ...options.map(([v, label]) => h('option', { value: v, text: label, selected: v === value })));
+}
+
+const setting = (label, control) => h('label', { class: 'row' }, h('span', { text: label }), control);
+
+function renderSettings(view) {
+    const s = state.settings;
+    const fontOptions = Object.entries(FF.FONTS).map(([key, f]) => [key, f.label]);
+    const color = s.highlight_color;
+    const transparent = color === 'transparent';
+    const fileInput = h('input', {
+        type: 'file', id: 'import-input', accept: '.db,.json,.txt,application/json,text/plain', hidden: true,
+        onchange: async (e) => {
+            const file = e.target.files[0];
+            e.target.value = '';
+            if (!file) return;
+            try { toast(`Import complete — ${plural(await FF.importDatabase(await file.text()), 'new quote')} added.`); }
+            catch (err) { toast(`Import failed: ${err.message}`); }
         }
     });
-    if (currentLine) lines.push(currentLine);
+
+    view.append(h('div', { class: 'settings' },
+        detailHead('Settings'),
+        h('section', {},
+            h('h3', { text: 'Appearance' }),
+            h('div', { class: 'themes' }, ...Object.entries(FF.THEMES).map(([key, label]) => h('button', {
+                type: 'button', class: `theme-chip${s.theme === key ? ' on' : ''}`, 'data-theme-name': key,
+                onclick: () => setSetting('theme', key)
+            }, h('i', { style: `background: linear-gradient(135deg, ${THEME_PREVIEWS[key][0]} 60%, ${THEME_PREVIEWS[key][1]} 60%)` }), label))),
+            setting('Quote font', select('quote_font', fontOptions, s.quote_font)),
+            setting('Font for everything else', select('ui_font', fontOptions, s.ui_font)),
+            setting('Page titles', select('title_mode', [['hover', 'Show on hover'], ['always', 'Always show'], ['never', 'Never show']], s.title_mode))),
+        h('section', {},
+            h('h3', { text: 'Quotes' }),
+            setting('Quicksave (★) sends quotes to', select('quicksave_collection',
+                Object.keys(state.collections).sort(byName).map((n) => [n, n]), quicksaveName())),
+            setting('Sort order', select('sort_mode', [['date', 'Date'], ['alpha', 'A–Z']], s.sort_mode)),
+            setting('Quotes per page', select('page_size', [['20', '20'], ['50', '50'], ['100', '100'], ['0', 'Pageless scroll']], s.page_size))),
+        h('section', {},
+            h('h3', { text: 'Highlight color' }),
+            h('div', { class: 'swatches' },
+                ...SWATCHES.map((c) => h('button', {
+                    type: 'button', class: `color-swatch${c === color ? ' on' : ''}`, title: c, style: `background:${c}`,
+                    onclick: () => setSetting('highlight_color', c)
+                })),
+                h('input', { type: 'color', title: 'Custom color', value: transparent ? '#ffd54f' : color, onchange: (e) => setSetting('highlight_color', e.target.value) })),
+            h('label', { class: 'check' },
+                h('input', { type: 'checkbox', checked: transparent, onchange: (e) => setSetting('highlight_color', e.target.checked ? 'transparent' : '#ffd54f') }),
+                'Transparent highlight (invisible on page)')),
+        h('section', {},
+            h('h3', { text: 'Your data' }),
+            h('p', { class: 'fine', text: 'Imported quotes are merged into your library; duplicates are skipped.', style: 'margin:0 0 12px' }),
+            h('div', { class: 'btn-row' },
+                h('button', { type: 'button', class: 'btn primary', text: 'Export database', onclick: async () => { await FF.exportDatabase(); toast('Export complete.'); } }),
+                h('button', {
+                    type: 'button', class: 'btn outline', text: 'Import database',
+                    // Firefox closes the popup when a file dialog opens, so import happens in a tab there.
+                    onclick: () => (isFirefox ? openTab(chrome.runtime.getURL('settings.html')) : fileInput.click())
+                }),
+                h('button', {
+                    type: 'button', class: 'btn outline', text: 'Reset all data',
+                    onclick: async () => {
+                        const ok = await confirmDialog('Reset data?', 'This permanently deletes ALL saved quotes and collections and cannot be undone.', 'Delete everything');
+                        if (!ok) return;
+                        await FF.storage.set({ saved_snippets: [], collections: { favorites: [] }, focus_session: null });
+                        toast('All data has been reset.');
+                    }
+                })),
+            fileInput)));
+}
+
+function updateChrome() {
+    const s = state.settings;
+    FF.applyAppearance(s);
+    document.body.classList.toggle('titles-always', s.title_mode === 'always');
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', !state.settingsOpen && t.dataset.tab === state.tab));
+    $('settings-btn').classList.toggle('on', state.settingsOpen);
+    $('select-mode-btn').classList.toggle('on', state.selecting);
+    $('select-mode-btn').setAttribute('aria-pressed', state.selecting);
+
+    const session = s.focus_session;
+    const active = session && FF.has(state.collections, session.collection);
+    $('focus-banner').hidden = !active;
+    $('focus-btn').classList.toggle('on', !!active);
+    if (active) {
+        const n = state.collections[session.collection].filter((q) => time(q) >= new Date(session.startedAt).getTime()).length;
+        const mins = Math.max(0, Math.round((Date.now() - new Date(session.startedAt).getTime()) / 60000));
+        const elapsed = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+        $('focus-banner').querySelector('.banner-text').textContent =
+            `Focus session — saving to “${session.collection}” · ${plural(n, 'highlight')} · ${elapsed}`;
+    }
+
+    const looksPdf = /^(https?|file):/.test(state.tabUrl) && (/\.pdf($|[?#])/i.test(state.tabUrl) || /arxiv\.org\/pdf\//.test(state.tabUrl));
+    $('pdf-banner').hidden = !looksPdf;
+}
+
+function updateHotbar() {
+    $('selection-hotbar').hidden = !state.selecting;
+    if (!state.selecting) return;
+    const visible = visibleQuotes();
+    $('hotbar-count').textContent = `${state.selected.size} selected`;
+    $('hotbar-select-all').textContent = visible.length && visible.every((q) => state.selected.has(q.id)) ? 'Deselect all' : 'Select all';
+}
+
+function render(animate = false) {
+    const view = $('view');
+    const scroll = animate ? 0 : view.scrollTop;
+    observer?.disconnect();
+    view.replaceChildren();
+    state.total = null;
+    if (state.settingsOpen) renderSettings(view);
+    else if (state.tab === 'all') {
+        const quotes = sortQuotes(state.quotes.filter(matches));
+        if (quotes.length) quoteList(view, quotes, true);
+        else view.append(empty(state.query ? 'No saved quotes match your search.' : 'No saved quotes yet. Select some text on any page, then click the save icon.'));
+    } else if (state.tab === 'by-site') renderPages(view);
+    else renderCollections(view);
+    view.scrollTop = scroll;
+    view.classList.remove('enter');
+    if (animate) {
+        void view.offsetWidth; // restart the animation
+        view.classList.add('enter');
+    }
+    updatePager();
+    updateChrome();
+    updateHotbar();
+}
+
+function updatePager() {
+    const size = pageSize();
+    const total = state.total;
+    $('pager-row').hidden = !size || total === null || total === 0;
+    if ($('pager-row').hidden) return;
+    $('pager-info').textContent = `${(state.page - 1) * size + 1}-${Math.min(total, state.page * size)} of ${total}`;
+    $('pager-prev').disabled = state.page <= 1;
+    $('pager-next').disabled = state.page * size >= total;
+}
+
+function changePage(delta) {
+    state.page += delta;
+    render();
+    $('view').scrollTop = 0;
+}
+
+function navigate(changes) {
+    Object.assign(state, { settingsOpen: false, limit: PAGE_STEP, page: 1 }, changes);
+    state.selected.clear();
+    render(true);
+}
+
+// ---- Modals -----------------------------------------------------------------
+
+function openQuoteModal(q, random) {
+    const current = () => state.quotes.find((s) => s.id === q.id) || q;
+    const context = h('div', { class: 'context' }, q.contextBefore || '', h('strong', { text: q.text }), q.contextAfter || '');
+    const noteArea = h('div');
+    let input = null;
+
+    // Leaving the field only stores the note: redrawing on blur would move the
+    // buttons out from under the pointer and swallow the click.
+    const commit = (redraw) => {
+        if (!input) return;
+        const value = input.value.trim();
+        if (value !== (current().annotation || '')) {
+            q.annotation = value;
+            FF.mutate((data) => {
+                [data.saved_snippets, ...Object.values(data.collections)].forEach((list) =>
+                    list.forEach((s) => { if (s.id === q.id) s.annotation = value; }));
+            });
+        }
+        if (redraw === true) {
+            input = null;
+            drawNote(value);
+        }
+    };
+    const edit = () => {
+        input = h('textarea', { class: 'note-input', rows: 2, value: current().annotation || '', placeholder: 'Add a note, then press Enter to save…' });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(true); }
+        });
+        input.addEventListener('blur', () => commit());
+        noteArea.replaceChildren(input);
+        input.focus();
+    };
+    const drawNote = (note) => noteArea.replaceChildren(note
+        ? h('div', { class: 'note', onclick: edit }, h('span', { icon: ICONS.pen }), h('span', { text: note }))
+        : h('button', { type: 'button', class: 'note-add', onclick: edit, icon: ICONS.pen }, ' Add annotation'));
+    drawNote(current().annotation);
+
+    const href = sourceHref(q);
+    const quickName = quicksaveName();
+    const star = h('button', { type: 'button', class: 'btn', text: inCollection(quickName, q.id) ? `★ In ${quickName}` : `☆ Save to ${quickName}` });
+    star.addEventListener('click', async () => {
+        const added = await toggleMembership(quickName, q);
+        star.textContent = added ? `★ In ${quickName}` : `☆ Save to ${quickName}`;
+    });
+
+    openModal(h('div', { class: 'dialog wide' },
+        random ? h('h3', { text: 'A random quote' }) : null,
+        h('div', { class: 'scroll' }, context, noteArea,
+            q.savedAt ? h('div', { class: 'fine', text: `Saved on ${dateLabel(q.savedAt)}` }) : null,
+            sourceLabel(q) ? h(href ? 'a' : 'span', { class: 'fine', href: href || null, target: '_blank', rel: 'noopener', text: sourceLabel(q) }) : null),
+        h('div', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'btn strong', text: 'Copy highlight', onclick: async () => { commit(); await copyText(fullText(current())); toast('Copied!'); } }),
+            h('button', { type: 'button', class: 'btn outline', text: 'Save as PNG', onclick: () => { saveQuoteAsPng(q); toast('PNG saved!'); } }),
+            star),
+        h('div', { class: 'btn-row' },
+            random ? h('button', { type: 'button', class: 'btn primary', text: 'Another one', onclick: random }) : null,
+            h('button', { type: 'button', class: 'btn', text: 'Close', onclick: closeModal }))
+    ), () => commit());
+}
+
+let lastRandom = null;
+function showRandom() {
+    const pool = state.detail?.type === 'collection' ? state.collections[state.detail.name] || []
+        : state.detail?.type === 'annotated' ? annotated() : state.quotes;
+    if (!pool.length) return toast('Save a quote first.');
+    const choices = pool.length > 1 ? pool.filter((q) => q.id !== lastRandom) : pool;
+    const q = choices[Math.floor(Math.random() * choices.length)];
+    lastRandom = q.id;
+    openQuoteModal(q, showRandom);
+}
+
+function openCollectionsModal(quote) {
+    const list = h('div', { class: 'scroll' });
+    const draw = () => list.replaceChildren(...Object.keys(state.collections).sort(byName).map((name) => {
+        const on = inCollection(name, quote.id);
+        return h('button', {
+            type: 'button', class: `choice${on ? ' on' : ''}`,
+            onclick: async () => { await toggleMembership(name, quote); await load(); draw(); }
+        }, h('span', { text: name }), h('span', { text: on ? '✓' : '' }));
+    }));
+    draw();
+    const input = h('input', { class: 'text-input', placeholder: 'New collection...', style: 'flex:1' });
+    openModal(h('div', { class: 'dialog' },
+        h('h3', { text: 'Add to collections' }), list,
+        h('form', {
+            class: 'btn-row',
+            onsubmit: async (e) => {
+                e.preventDefault();
+                const name = await createCollection(input.value);
+                if (!name) return;
+                await toggleMembership(name, quote);
+                await load();
+                input.value = '';
+                draw();
+            }
+        }, input, h('button', { class: 'btn', type: 'submit', text: 'Add', style: 'flex:0' })),
+        h('button', { type: 'button', class: 'btn primary', text: 'Done', onclick: closeModal })));
+}
+
+function selectedQuotes() {
+    return visibleQuotes().filter((q) => state.selected.has(q.id));
+}
+
+function openBulkMoveModal() {
+    const ids = selectedQuotes().map((q) => q.id);
+    if (!ids.length) return;
+    const source = state.detail?.type === 'collection' ? state.detail.name : null;
+    const move = async (destination) => {
+        await FF.mutate((data) => {
+            const list = data.collections[destination] || (data.collections[destination] = []);
+            data.saved_snippets.filter((q) => ids.includes(q.id)).forEach((q) => {
+                if (!list.some((s) => s.id === q.id)) list.push({ ...q });
+            });
+            if (source) data.collections[source] = data.collections[source].filter((q) => !ids.includes(q.id));
+        });
+        closeModal();
+        setSelecting(false);
+        toast(`${source ? 'Moved' : 'Added'} ${plural(ids.length, 'quote')} to ${destination}`);
+    };
+    openModal(h('div', { class: 'dialog' },
+        h('h3', { text: source ? 'Move to collection' : 'Add to collection' }),
+        h('div', { class: 'scroll' }, ...Object.keys(state.collections).filter((n) => n !== source).sort(byName)
+            .map((name) => h('button', { type: 'button', class: 'choice', text: name, onclick: () => move(name) }))),
+        h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: closeModal })));
+}
+
+function openCopyModal() {
+    const quotes = selectedQuotes();
+    if (!quotes.length) return;
+    const box = (label) => h('input', { type: 'checkbox', checked: true, 'data-label': label });
+    const boxes = { source: box('source'), url: box('url'), date: box('date') };
+    openModal(h('div', { class: 'dialog' },
+        h('h3', { text: 'Copy options' }),
+        h('label', { class: 'check' }, boxes.source, 'Include source name'),
+        h('label', { class: 'check' }, boxes.url, 'Include URL'),
+        h('label', { class: 'check' }, boxes.date, 'Include date saved'),
+        h('div', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: closeModal }),
+            h('button', {
+                type: 'button', class: 'btn strong', text: 'Copy',
+                onclick: async () => {
+                    const opts = { source: boxes.source.checked, url: boxes.url.checked, date: boxes.date.checked };
+                    await copyText(quotes.map((q) => fullText(q, opts)).join('\n\n---\n\n'));
+                    closeModal();
+                    setSelecting(false);
+                    toast(`Copied ${plural(quotes.length, 'quote')}`);
+                }
+            }))));
+}
+
+function openFocusModal() {
+    if (state.settings.focus_session && FF.has(state.collections, state.settings.focus_session.collection)) {
+        return toast('A focus session is already running.');
+    }
+    const NEW = '\u0000new';
+    const picker = h('select', { id: 'focus-collection' },
+        h('option', { value: NEW, text: '+ New collection' }),
+        ...Object.keys(state.collections).sort(byName).map((n) => h('option', { value: n, text: n })));
+    const input = h('input', {
+        class: 'text-input', id: 'focus-name',
+        value: `Focus ${new Date().toLocaleDateString([], { month: 'short', day: 'numeric' })}`
+    });
+    picker.addEventListener('change', () => { input.hidden = picker.value !== NEW; });
+    openModal(h('form', {
+        class: 'dialog',
+        onsubmit: async (e) => {
+            e.preventDefault();
+            const name = picker.value === NEW ? input.value.trim() : picker.value;
+            if (!name || name === '__proto__') return input.focus();
+            if (picker.value === NEW && isReserved(name)) return toast(`"${ANNOTATED}" fills itself from your notes`);
+            await FF.mutate((data) => {
+                if (!FF.has(data.collections, name)) data.collections[name] = [];
+                data.focus_session = { collection: name, startedAt: new Date().toISOString() };
+            });
+            closeModal();
+        }
+    },
+        h('h3', { text: 'Start a focus session' }),
+        h('p', { text: 'Every highlight you make until you end the session is also saved to this collection.' }),
+        picker, input,
+        h('div', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: closeModal }),
+            h('button', { type: 'submit', class: 'btn primary', text: 'Start' }))));
+}
+
+function openInfoModal() {
+    const p = (title, text) => [h('h4', { text: title }), h('p', { text })];
+    openModal(h('div', { class: 'dialog wide' },
+        h('h3', { text: 'How to use' }),
+        h('div', { class: 'scroll', id: 'info-content' },
+            ...p('Highlight', 'Select text on any web page and click the save icon that appears, or press Ctrl+Shift+S (Cmd+Shift+S on a Mac).'),
+            h('img', { src: 'images/step 1.png', alt: 'Selecting text on a page' }),
+            h('img', { src: 'images/step 2.png', alt: 'The saved highlight' }),
+            ...p('PDFs', 'Click the PDF icon at the top to open the Firefly reader, then highlight the same way. For a PDF saved on your computer, use Open file in the reader.'),
+            ...p('Annotated', 'Any quote you add a note to shows up in the Annotated collection by itself.'),
+            ...p('Your quotes', 'Hover over a quote to see where it came from (Settings can keep page titles always on or off), and to quicksave (★), copy, file or delete it. Click a quote for its context, notes and PNG export. Random shows you one at random.'),
+            ...p('Focus session', 'Pick a collection and start. Everything you highlight goes there as well until you end the session.'),
+            ...p('Many at once', 'Click the Select icon, then click or drag over quotes. Move, save, copy or delete them from the bar at the bottom.'),
+            ...p('Make it yours', 'Settings has themes, fonts, highlight colors, sort order, quotes per page, the quicksave collection, and import or export.')),
+        h('button', { type: 'button', class: 'btn primary', text: 'Got it!', onclick: closeModal })));
+}
+
+// ---- PNG export -------------------------------------------------------------
+
+function wrapCanvasText(ctx, text, maxWidth) {
+    const lines = [];
+    let line = '';
+    text.split(/\s+/).forEach((word) => {
+        // Break words that are wider than the whole card (long links and the like).
+        while (ctx.measureText(word).width > maxWidth) {
+            let n = word.length;
+            while (n > 1 && ctx.measureText(word.slice(0, n)).width > maxWidth) n--;
+            if (line) lines.push(line);
+            lines.push(word.slice(0, n));
+            word = word.slice(n);
+            line = '';
+        }
+        const test = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(test).width > maxWidth) {
+            lines.push(line);
+            line = word;
+        } else {
+            line = test;
+        }
+    });
+    if (line) lines.push(line);
     return lines;
 }
 
-function sanitizeFileName(value) {
-    return String(value || 'quote').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'quote';
-}
-
-function saveQuoteAsPng(snippet) {
-    if (!snippet) return;
-    const quoteText = typeof snippet === 'object' ? snippet.text : String(snippet);
-    const titleText = typeof snippet === 'object' ? snippet.title : 'Saved Quote';
-    const savedAt = typeof snippet === 'object' ? snippet.savedAt : null;
-    const canvasSize = 900;
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasSize;
-    canvas.height = canvasSize;
+async function saveQuoteAsPng(q) {
+    const size = 900, pad = 64, width = size - pad * 2;
+    const canvas = h('canvas', { width: size, height: size });
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    const font = (FF.FONTS[state.settings.quote_font] || FF.FONTS.baskerville).stack;
+    const title = q.title || 'Saved Quote';
+    const sans = (FF.FONTS[state.settings.ui_font] || FF.FONTS.helvetica).stack;
+    // Make sure bundled fonts are ready before drawing with them.
+    await Promise.all(['400', 'italic 400', '700'].map((v) => document.fonts.load(`${v} 40px ${v === 'italic 400' ? font : sans}`, q.text + title))).catch(() => {});
 
     ctx.fillStyle = '#c81b21';
-    ctx.fillRect(0, 0, canvasSize, canvasSize);
-
+    ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = '#a5161f';
-    ctx.fillRect(0, 0, canvasSize, 120);
-
-    const padding = 64;
-    const maxTextWidth = canvasSize - padding * 2;
-    ctx.textAlign = 'left';
+    ctx.fillRect(0, 0, size, 120);
     ctx.textBaseline = 'top';
-
     ctx.fillStyle = '#fff';
-    ctx.font = '700 24px Cambria, serif';
-    const titleLines = wrapCanvasText(ctx, titleText.toUpperCase(), maxTextWidth);
-    titleLines.forEach((line, index) => {
-        ctx.fillText(line, padding, padding / 2 + index * 32);
-    });
-
+    ctx.font = `700 22px ${sans}`;
+    wrapCanvasText(ctx, title.toUpperCase(), width).slice(0, 2).forEach((line, i) => ctx.fillText(line, pad, 32 + i * 32));
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillRect(padding / 2, 140, canvasSize - padding, 3);
+    ctx.fillRect(pad / 2, 140, size - pad, 3);
 
-    const quoteTop = 170;
+    // Shrink long quotes until they fit between the header and the footer.
+    let fontSize = 40, lines;
+    do {
+        ctx.font = `italic ${fontSize}px ${font}`;
+        lines = wrapCanvasText(ctx, `“${q.text}”`, width);
+    } while (lines.length * fontSize * 1.3 > 540 && --fontSize > 12);
+    const room = Math.floor(540 / (fontSize * 1.3));
+    if (lines.length > room) lines = [...lines.slice(0, room - 1), `${lines[room - 1]}…”`];
     ctx.fillStyle = '#fff';
-    ctx.font = 'italic 40px Cambria, serif';
-    const quoteLines = wrapCanvasText(ctx, `“${quoteText}”`, maxTextWidth);
-    quoteLines.forEach((line, index) => {
-        ctx.fillText(line, padding, quoteTop + index * 52);
-    });
+    lines.forEach((line, i) => ctx.fillText(line, pad, 170 + i * fontSize * 1.3));
 
-    if (savedAt) {
-        ctx.font = '16px Cambria, serif';
-        ctx.fillStyle = 'rgba(255,255,255,0.75)';
-        ctx.fillText(`Saved on ${new Date(savedAt).toLocaleDateString()}`, padding, canvasSize - padding - 28);
-    }
-
-    ctx.font = '20px Cambria, serif';
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    const footerText = `quote from ${titleText}`;
-    const footerLines = wrapCanvasText(ctx, footerText, maxTextWidth);
-    footerLines.forEach((line, index) => {
-        ctx.fillText(line, padding, canvasSize - padding + index * 26 - 60);
+    ctx.font = `18px ${sans}`;
+    wrapCanvasText(ctx, `quote from ${title}`, width).slice(0, 2).forEach((line, i) => ctx.fillText(line, pad, size - pad - 60 + i * 26));
+    if (q.savedAt) {
+        ctx.font = `14px ${sans}`;
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.fillText(`Saved on ${new Date(q.savedAt).toLocaleDateString()}`, pad, size - pad);
+    }
+    const name = title.replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 80) || 'quote';
+    canvas.toBlob((blob) => { if (blob) FF.downloadBlob(blob, `${name}.png`); }, 'image/png');
+}
+
+// ---- Wiring -----------------------------------------------------------------
+
+function openTab(url) {
+    if (chrome.tabs?.create) chrome.tabs.create({ url });
+    else window.open(url, '_blank');
+}
+
+function openReader() {
+    const viewer = chrome.runtime.getURL('viewer.html');
+    const isDoc = /^(https?|file):/.test(state.tabUrl) && (/\.pdf($|[?#])/i.test(state.tabUrl) || /arxiv\.org\/pdf\//.test(state.tabUrl));
+    openTab(isDoc ? `${viewer}?file=${encodeURIComponent(state.tabUrl)}` : viewer);
+}
+
+function setSelecting(on) {
+    state.selecting = on;
+    state.selected.clear();
+    render();
+}
+
+function initUI() {
+    document.querySelectorAll('.tab').forEach((tab) => {
+        tab.addEventListener('click', () => navigate({ tab: tab.dataset.tab, detail: null }));
+    });
+    $('search-input').addEventListener('input', (e) => {
+        state.query = e.target.value;
+        state.limit = PAGE_STEP;
+        state.page = 1;
+        state.settingsOpen = false;
+        render();
+        $('view').scrollTop = 0;
+    });
+    $('settings-btn').addEventListener('click', () => {
+        state.selecting = false;
+        navigate({ settingsOpen: !state.settingsOpen, detail: null });
+    });
+    $('pager-prev').addEventListener('click', () => changePage(-1));
+    $('pager-next').addEventListener('click', () => changePage(1));
+    $('info-btn').addEventListener('click', openInfoModal);
+    $('random-btn').addEventListener('click', showRandom);
+    $('focus-btn').addEventListener('click', openFocusModal);
+    $('focus-end').addEventListener('click', async () => {
+        const session = state.settings.focus_session;
+        await setSetting('focus_session', null);
+        toast(`Session ended. Highlights are in “${session.collection}”.`);
+    });
+    $('focus-view').addEventListener('click', () => {
+        navigate({ tab: 'collections', detail: { type: 'collection', name: state.settings.focus_session.collection } });
+    });
+    $('pdf-btn').addEventListener('click', openReader);
+    $('pdf-banner-open').addEventListener('click', openReader);
+    $('select-mode-btn').addEventListener('click', () => {
+        state.settingsOpen = false;
+        setSelecting(!state.selecting);
+    });
+    $('hotbar-select-all').addEventListener('click', () => {
+        const visible = visibleQuotes();
+        const all = visible.every((q) => state.selected.has(q.id));
+        visible.forEach((q) => (all ? state.selected.delete(q.id) : state.selected.add(q.id)));
+        render();
+    });
+    $('hotbar-move').addEventListener('click', openBulkMoveModal);
+    $('hotbar-copy').addEventListener('click', openCopyModal);
+    $('hotbar-export').addEventListener('click', () => {
+        const quotes = selectedQuotes();
+        if (!quotes.length) return;
+        FF.downloadBlob(new Blob([quotes.map((q) => fullText(q)).join('\n\n')], { type: 'text/plain' }),
+            `quotes-${new Date().toISOString().slice(0, 10)}.txt`);
+        setSelecting(false);
+    });
+    $('hotbar-delete').addEventListener('click', async () => {
+        const ids = selectedQuotes().map((q) => q.id);
+        if (!ids.length) return;
+        const from = state.detail?.type === 'collection' ? state.detail.name : null;
+        const ok = await confirmDialog(`${from ? 'Remove' : 'Delete'} ${plural(ids.length, 'quote')}?`,
+            from ? `They stay in your library; only “${from}” loses them.` : 'They are removed from your library and all collections.',
+            from ? 'Remove' : 'Delete');
+        if (!ok) return;
+        setSelecting(false);
+        removeQuotes(ids, from);
     });
 
-    canvas.toBlob((blob) => {
-        if (!blob) return;
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = `${sanitizeFileName(titleText)}.png`;
-        document.body.appendChild(link);
-        link.click();
-        URL.revokeObjectURL(link.href);
-        document.body.removeChild(link);
-    }, 'image/png');
-}
-
-function openQuoteModal(snippet) {
-    currentQuoteModalSnippet = snippet;
-    const text = typeof snippet === 'object' ? snippet.text : snippet;
-    const url = typeof snippet === 'object' ? snippet.url : null;
-    const title = typeof snippet === 'object' ? snippet.title : null;
-    const savedAt = typeof snippet === 'object' ? snippet.savedAt : null;
-
-    const combinedEl = document.getElementById('quote-modal-combined');
-    if (combinedEl) {
-        const beforeRaw = typeof snippet === 'object' && snippet.contextBefore ? snippet.contextBefore : '';
-        const afterRaw = typeof snippet === 'object' && snippet.contextAfter ? snippet.contextAfter : '';
-        combinedEl.innerHTML = `${escapeHtml(beforeRaw)}<strong style="color:#111;font-weight:700;">${escapeHtml(text)}</strong>${escapeHtml(afterRaw)}`;
-        combinedEl.style.display = 'block';
-    }
-
-    const savedAtEl = document.getElementById('quote-modal-saved-at');
-    if (savedAtEl) {
-        if (savedAt) {
-            const date = new Date(savedAt);
-            if (!Number.isNaN(date.getTime())) {
-                savedAtEl.textContent = `Saved on ${date.toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
-                savedAtEl.style.display = 'block';
-            } else {
-                savedAtEl.style.display = 'none';
-            }
-        } else {
-            savedAtEl.style.display = 'none';
-        }
-    }
-
-    const sourceEl = document.getElementById('quote-modal-source');
-    if (sourceEl) {
-        if (url) {
-            sourceEl.href = url;
-            sourceEl.textContent = title || url;
-            sourceEl.style.display = 'block';
-        } else {
-            sourceEl.style.display = 'none';
-        }
-    }
-
-    setupQuoteModalAnnotation(snippet);
-
-    document.getElementById('quote-modal').style.display = 'flex';
-}
-
-// --- Annotation (quote modal note field) ---
-
-function setupQuoteModalAnnotation(snippet) {
-    const display = document.getElementById('quote-modal-annotation-display');
-    const addBtn = document.getElementById('quote-modal-annotation-add');
-    const input = document.getElementById('quote-modal-annotation-input');
-    if (!display || !addBtn || !input) return;
-
-    const isObject = typeof snippet === 'object' && snippet;
-    const note = isObject ? (snippet.annotation || '') : '';
-
-    input.style.display = 'none';
-    input.value = note;
-
-    if (note) {
-        display.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; margin-top:3px; color:#c21b1b;"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path></svg><span>${escapeHtml(note)}</span>`;
-        display.style.display = 'flex';
-        addBtn.style.display = 'none';
-    } else {
-        display.innerHTML = '';
-        display.style.display = 'none';
-        addBtn.style.display = 'inline-flex';
-    }
-}
-
-function showAnnotationEditor() {
-    const display = document.getElementById('quote-modal-annotation-display');
-    const addBtn = document.getElementById('quote-modal-annotation-add');
-    const input = document.getElementById('quote-modal-annotation-input');
-    if (!input) return;
-    display.style.display = 'none';
-    addBtn.style.display = 'none';
-    input.style.display = 'block';
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-}
-
-function commitAnnotation() {
-    const input = document.getElementById('quote-modal-annotation-input');
-    if (!input || input.style.display === 'none') return;
-    const text = input.value.trim();
-    saveAnnotation(text);
-    setupQuoteModalAnnotation(currentQuoteModalSnippet);
-}
-
-// Persist the annotation onto every copy of this quote (main list + collections).
-function saveAnnotation(text) {
-    const snippet = currentQuoteModalSnippet;
-    if (typeof snippet !== 'object' || !snippet) return;
-    const sig = snippetSignature(snippet);
-    snippet.annotation = text;
-
-    chrome.storage.local.get(['saved_snippets', 'collections'], (result) => {
-        const savedSnippets = result.saved_snippets || [];
-        const collections = result.collections || {};
-        const apply = (s) => {
-            if (typeof s === 'object' && s && snippetSignature(s) === sig) s.annotation = text;
-        };
-        savedSnippets.forEach(apply);
-        Object.values(collections).forEach((arr) => arr.forEach(apply));
-        chrome.storage.local.set({ saved_snippets: savedSnippets, collections }, () => {
-            allSnippets = savedSnippets;
-            allCollections = collections;
-            renderCurrentTab();
-        });
-    });
-}
-
-// --- Drag scroll ---
-let dragScrollInterval = null;
-const SCROLL_ZONE = 40;
-const SCROLL_SPEED = 6;
-
-function getScrollContainer() {
-    return document.querySelector('.page.active');
-}
-
-function startDragScroll(clientY) {
-    stopDragScroll();
-    const container = getScrollContainer();
-    if (!container) return;
-    dragScrollInterval = setInterval(() => {
-        const rect = container.getBoundingClientRect();
-        const distFromBottom = rect.bottom - clientY;
-        const distFromTop = clientY - rect.top;
-        if (distFromBottom < SCROLL_ZONE && distFromBottom > 0) {
-            container.scrollTop += SCROLL_SPEED * (1 + (SCROLL_ZONE - distFromBottom) / SCROLL_ZONE);
-        } else if (distFromTop < SCROLL_ZONE && distFromTop > 0) {
-            container.scrollTop -= SCROLL_SPEED * (1 + (SCROLL_ZONE - distFromTop) / SCROLL_ZONE);
-        }
-    }, 16);
-}
-
-function stopDragScroll() {
-    if (dragScrollInterval) {
-        clearInterval(dragScrollInterval);
-        dragScrollInterval = null;
-    }
-}
-
-// --- Drag selection ---
-let isDragSelecting = false;
-let dragStartKey = null;
-let dragDidMove = false;
-let dragStartSnippet = null;
-
-function initDragSelection(card, key) {
-    card.addEventListener('mousedown', (e) => {
-        if (!selectionMode || e.button !== 0) return;
-        if (e.target.closest('.sel-checkbox, .icon-btn, a, button')) return;
-        isDragSelecting = true;
-        dragStartKey = key;
-        dragDidMove = false;
-        e.preventDefault();
-    });
-}
-
-document.addEventListener('mousemove', (e) => {
-    if (!isDragSelecting || !selectionMode) return;
-    dragDidMove = true;
-
-    startDragScroll(e.clientY);
-
-    document.querySelectorAll('.snippet-card[data-sel-key]').forEach((card) => {
-        const rect = card.getBoundingClientRect();
-        if (
-            e.clientX >= rect.left &&
-            e.clientX <= rect.right &&
-            e.clientY >= rect.top &&
-            e.clientY <= rect.bottom
-        ) {
-            selectedItems.add(card.dataset.selKey);
+    // Close on a click that both starts and ends on the backdrop.
+    let downOnBackdrop = false;
+    $('modal').addEventListener('mousedown', (e) => { downOnBackdrop = e.target === $('modal'); });
+    $('modal').addEventListener('click', (e) => { if (downOnBackdrop && e.target === $('modal')) closeModal(); });
+    document.addEventListener('mouseup', () => { painting = null; });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            if (!$('modal').hidden) { e.preventDefault(); closeModal(); }
+            else if (state.settingsOpen) { e.preventDefault(); navigate({}); }
+            else if (state.selecting) { e.preventDefault(); setSelecting(false); }
+        } else if (e.key === '/' && !e.target.closest('input, textarea, select')) {
+            e.preventDefault();
+            $('search-input').focus();
         }
     });
+}
 
-    syncCheckboxes();
-    updateHotbar();
-});
-
-document.addEventListener('mouseup', () => {
-    if (!isDragSelecting) return;
-    stopDragScroll();
-    isDragSelecting = false;
-    if (!dragDidMove && dragStartKey) {
-        toggleItemSelection(dragStartKey);
-    }
-    dragStartKey = null;
-    dragStartSnippet = null;
-    dragDidMove = false;
-});
-
-// Clear-all removed per UI spec - no clear button in popup anymore.
-
-document.addEventListener('DOMContentLoaded', () => {
+async function start() {
     initUI();
-    loadAll();
-});
+    await FF.mutate(); // one-time tidy-up of data saved by older versions
+    await load();
+    render(true);
+    // Stay live: highlights made while this window is open show up immediately.
+    chrome.storage.onChanged.addListener(async (changes, area) => {
+        if (area !== 'local') return;
+        await load();
+        render();
+    });
+    setInterval(updateChrome, 30000);
+    if (chrome.tabs?.query) {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            state.tabUrl = tabs?.[0]?.url || '';
+            updateChrome();
+        });
+    }
+}
 
+document.addEventListener('DOMContentLoaded', start);

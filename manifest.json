@@ -1,17 +1,21 @@
 {
   "manifest_version": 3,
   "name": "FireflyBook",
-  "version": "1.0",
-  "description": "Highlight text to save it to your extension dropdown.",
+  "version": "3.0",
+  "description": "Highlight text on web pages and PDFs and keep it in your quote library.",
   "permissions": [
     "storage"
   ],
-  "web_accessible_resources": [
-    {
-        "resources": ["images/*"],
-        "matches": ["<all_urls>"]
-    }
+  "host_permissions": [
+    "<all_urls>"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
   "icons": {
     "16": "images/firefly_icon.PNG",
     "32": "images/firefly_icon.PNG",
@@ -32,17 +36,15 @@
     {
       "matches": ["<all_urls>"],
       "css": ["styles.css"],
-      "js": ["content.js"]
+      "js": ["core.js", "content.js"]
     }
   ],
   "browser_specific_settings": {
-  "gecko": {
-    "id": "@fireflybook",
-    "data_collection_permissions": {
-      "required": [
-        "none"
-      ]
+    "gecko": {
+      "id": "@fireflybook",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
     }
   }
-}
 }

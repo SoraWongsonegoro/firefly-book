@@ -1,32 +1,48 @@
+/* Injected into web pages: keep every rule scoped to the extension's own classes. */
 .ts-ext-save-btn {
     position: absolute;
     display: none;
     z-index: 2147483647; /* Maximum possible z-index to stay above everything */
+    box-sizing: border-box;
     width: 42px;
     height: 42px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
     border: none;
     border-radius: 50%;
     background: #ffffff;
     color: #111;
     cursor: pointer;
-    box-shadow: 0 6px 18px rgba(0,0,0,0.18);
-    display: none;
-    padding: 0;
-    transition: background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-    display: inline-flex;
     align-items: center;
     justify-content: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.18);
+    transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .ts-ext-save-btn:hover {
     background: #c21b1b;
     color: white;
-    transform: translateY(-1px);
     box-shadow: 0 8px 24px rgba(0,0,0,0.24);
 }
 
 .ts-ext-highlight {
-    background-color: #f2ff66;
+    background-color: #ffd54f;
     color: inherit;
-    border-radius: 2px;
+    border-radius: 0;
+}
+
+.ts-ext-pdf-btn {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 2147483647;
+    border: none;
+    border-radius: 0;
+    padding: 12px 18px;
+    background: #c21b1b;
+    color: #fff;
+    font: 14px Helvetica, Arial, sans-serif;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.3);
 }

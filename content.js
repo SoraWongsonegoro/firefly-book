@@ -1,435 +1,257 @@
-const popupBtn = document.createElement('button');
-popupBtn.className = 'ts-ext-save-btn';
-popupBtn.setAttribute('aria-label', 'Save highlight');
-popupBtn.innerHTML = `
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M8 9h8M8 13h8M8 17h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-`;
-document.body.appendChild(popupBtn);
+(() => {
+    const isValid = () => {
+        try { return !!chrome.runtime?.id; } catch (e) { return false; }
+    };
 
-let pendingRange = null;
-let highlightColor = '#ffd54f'; // default soft yellow
+    const popupBtn = document.createElement('button');
+    popupBtn.type = 'button';
+    popupBtn.className = 'ts-ext-save-btn';
+    popupBtn.setAttribute('aria-label', 'Save highlight');
+    popupBtn.innerHTML = `
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8 9h8M8 13h8M8 17h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+    `;
+    document.documentElement.appendChild(popupBtn);
 
-function hexToLuma(hex) {
-    if (!hex) return 1;
-    const h = hex.replace('#', '');
-    const bigint = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
-    const r = (bigint >> 16) & 255;
-    const g = (bigint >> 8) & 255;
-    const b = bigint & 255;
-    // relative luminance
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-}
+    let pendingRange = null;
+    let highlightColor = FF.DEFAULTS.highlight_color;
 
-function getContrastColor(hex) {
-    const luma = hexToLuma(hex || '#ffffff');
-    return luma > 0.6 ? '#000000' : '#ffffff';
-}
-
-function applyHighlightStyle(el, color) {
-    // 'transparent' = invisible highlight: keep the text styling untouched.
-    if (color === 'transparent' || color === 'none') {
-        el.style.backgroundColor = 'transparent';
-        el.style.color = 'inherit';
-        el.style.padding = '0';
-        el.style.borderRadius = '0';
-        return;
+    function styleMark(el) {
+        // 'transparent' = invisible highlight: leave the text styling alone.
+        const invisible = highlightColor === 'transparent' || highlightColor === 'none';
+        el.style.backgroundColor = invisible ? 'transparent' : highlightColor;
+        el.style.color = invisible ? 'inherit' : FF.contrastColor(highlightColor);
+        el.style.padding = invisible ? '0' : '0 0.1em';
+        el.style.borderRadius = invisible ? '0' : '2px';
     }
-    el.style.backgroundColor = color;
-    el.style.color = getContrastColor(color);
-    el.style.padding = '0 0.1em';
-    el.style.borderRadius = '2px';
-}
 
-function updateExistingHighlights(color) {
-    try {
-        const nodes = document.querySelectorAll('.ts-ext-highlight');
-        nodes.forEach((el) => applyHighlightStyle(el, color));
-    } catch (e) {
-        // ignore
-    }
-}
+    const marksFor = (id) => document.querySelectorAll(`mark.ts-ext-highlight[data-ff-id="${CSS.escape(id)}"]`);
 
-// Load configured highlight color and apply to existing highlights
-try {
-    chrome.storage.local.get(['highlight_color'], (res) => {
-        if (res && res.highlight_color) {
-            highlightColor = res.highlight_color;
-        }
-        updateExistingHighlights(highlightColor);
-    });
-    chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && changes.highlight_color) {
-            highlightColor = changes.highlight_color.newValue;
-            updateExistingHighlights(highlightColor);
-        }
-    });
-} catch (e) {
-    // ignore in page context if chrome storage unavailable
-}
-
-function isExtensionValid() {
-    try {
-        return !!chrome.runtime?.id;
-    } catch (e) {
-        return false;
-    }
-}
-
-function lastSentence(text) {
-    const parts = (text || '').split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-    return parts.length ? parts[parts.length - 1] : '';
-}
-
-function firstSentence(text) {
-    const parts = (text || '').split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-    return parts.length ? parts[0] : '';
-}
-
-// Extract the sentence immediately before and after the selected quote, using the
-// surrounding block element as the source of context.
-function getQuoteContext(range) {
-    try {
-        let container = range.commonAncestorContainer;
-        if (container.nodeType === Node.TEXT_NODE) container = container.parentNode;
-
-        // If the selection is inside a header/title element, don't capture context.
-        if (container.closest && container.closest('h1,h2,h3,h4,h5,h6,header')) {
-            return { before: '', after: '' };
-        }
-
-        // Only consider paragraph-like blocks for context (avoid generic divs)
-        const block = (container.closest &&
-            container.closest('p, li, blockquote, article, section, td, dd, dt')) || null;
-
-        if (!block) return { before: '', after: '' };
-
-        const fullText = (block.textContent || '').replace(/\s+/g, ' ').trim();
-        const selected = range.toString().replace(/\s+/g, ' ').trim();
-        if (!fullText || !selected) return { before: '', after: '' };
-
-        const idx = fullText.indexOf(selected);
-        if (idx === -1) return { before: '', after: '' };
-
-        const beforeSlice = fullText.slice(0, idx);
-        const afterSlice = fullText.slice(idx + selected.length);
-        let before = lastSentence(beforeSlice);
-        let after = firstSentence(afterSlice);
-        // Preserve whitespace joining context to the quote for smoother display.
-        if (before && /\s$/.test(beforeSlice)) before += ' ';
-        if (after && /^\s/.test(afterSlice)) after = ' ' + after;
-        return { before, after };
-    } catch (e) {
-        return { before: '', after: '' };
-    }
-}
-
-function highlightRange(range) {
-    const living = [];
-    const rangeWalker = document.createTreeWalker(
-        range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+    function highlightRange(range, id) {
+        const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE
             ? range.commonAncestorContainer.parentNode
-            : range.commonAncestorContainer,
-        NodeFilter.SHOW_TEXT
-    );
+            : range.commonAncestorContainer;
+        // Work out every slice before touching the DOM: wrapping moves the range.
+        const slices = FF.textNodes(root)
+            .filter((node) => range.intersectsNode(node))
+            .map((node) => ({
+                node,
+                start: node === range.startContainer ? range.startOffset : 0,
+                end: node === range.endContainer ? range.endOffset : node.nodeValue.length
+            }))
+            .filter(({ node, start, end }) => {
+                if (end <= start) return false;
+                const piece = node.nodeValue.slice(start, end);
+                // Skip the indentation between list items, table rows and so on.
+                return /\S/.test(piece) || (!piece.includes('\n') && !/^(UL|OL|TABLE|TBODY|THEAD|TR)$/.test(node.parentNode.nodeName));
+            });
 
-    let node;
-    while ((node = rangeWalker.nextNode())) {
-        if (range.intersectsNode(node)) {
-            living.push(node);
-        }
+        slices.forEach(({ node, start, end }) => {
+            if (end < node.nodeValue.length) node.splitText(end);
+            const target = start > 0 ? node.splitText(start) : node;
+            const mark = document.createElement('mark');
+            mark.className = 'ts-ext-highlight';
+            mark.dataset.ffId = id;
+            styleMark(mark);
+            target.parentNode.insertBefore(mark, target);
+            mark.appendChild(target);
+        });
     }
 
-    living.forEach((textNode) => {
-        const nodeRange = document.createRange();
-        nodeRange.selectNodeContents(textNode);
+    function removeHighlight(mark) {
+        const parent = mark.parentNode;
+        while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+        mark.remove();
+        parent.normalize();
+    }
 
-        if (textNode === range.startContainer) {
-            nodeRange.setStart(textNode, range.startOffset);
-        }
-        if (textNode === range.endContainer) {
-            nodeRange.setEnd(textNode, range.endOffset);
-        }
-
-        const highlight = document.createElement('mark');
-        highlight.className = 'ts-ext-highlight';
-        // apply configured highlight color
+    // The sentence just before and after the selection, within its block.
+    function getQuoteContext(range) {
+        const empty = { before: '', after: '' };
         try {
-            applyHighlightStyle(highlight, highlightColor);
+            let el = range.commonAncestorContainer;
+            if (el.nodeType === Node.TEXT_NODE) el = el.parentNode;
+            if (el.closest('h1,h2,h3,h4,h5,h6,header')) return empty;
+            const block = el.closest('p, li, blockquote, article, section, td, dd, dt');
+            if (!block) return empty;
+
+            const pre = document.createRange();
+            pre.selectNodeContents(block);
+            pre.setEnd(range.startContainer, range.startOffset);
+            const post = document.createRange();
+            post.selectNodeContents(block);
+            post.setStart(range.endContainer, range.endOffset);
+
+            const clean = (r) => r.toString().replace(/\s+/g, ' ');
+            const sentences = (t) => t.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+            const preText = clean(pre);
+            const postText = clean(post);
+            let before = sentences(preText).pop() || '';
+            let after = sentences(postText)[0] || '';
+            if (before && /\s$/.test(preText)) before += ' ';
+            if (after && /^\s/.test(postText)) after = ' ' + after;
+            return { before, after };
         } catch (e) {
-            // ignore styling errors
+            return empty;
         }
-        nodeRange.surroundContents(highlight);
-    });
-}
-
-document.addEventListener('mouseup', (e) => {
-    if (popupBtn.contains(e.target)) return;
-
-    const selection = window.getSelection();
-    const selectedText = selection.toString().trim();
-
-    if (selectedText.length > 0) {
-        const range = selection.getRangeAt(0);
-        pendingRange = range.cloneRange();
-
-        // Position the button just above where the cursor was released.
-        const BTN_SIZE = 42;
-        const GAP = 8;
-        let topPx = e.clientY - BTN_SIZE - GAP;
-        if (topPx < 0) topPx = e.clientY + GAP; // flip below if no room above
-        let leftPx = e.clientX - BTN_SIZE / 2;
-        leftPx = Math.max(2, Math.min(leftPx, window.innerWidth - BTN_SIZE - 2));
-
-        popupBtn.style.top = `${topPx + window.scrollY}px`;
-        popupBtn.style.left = `${leftPx + window.scrollX}px`;
-        popupBtn.style.display = 'block';
-    } else {
-        popupBtn.style.display = 'none';
     }
-});
 
-document.addEventListener('mousedown', (e) => {
-    if (!popupBtn.contains(e.target)) {
-        popupBtn.style.display = 'none';
-        pendingRange = null;
-    }
-});
+    const isEditable = (node) => {
+        const el = node && (node.nodeType === Node.TEXT_NODE ? node.parentElement : node);
+        return !!el && (el.isContentEditable || !!el.closest?.('input, textarea, select'));
+    };
 
-document.addEventListener('keydown', (e) => {
-
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 's') {
+    function selectedRange() {
         const selection = window.getSelection();
-        const selectedText = selection?.toString().trim();
-        if (!selectedText) return;
+        if (!selection || !selection.rangeCount || !selection.toString().trim()) return null;
+        if (isEditable(selection.anchorNode) || isEditable(document.activeElement)) return null;
+        return selection.getRangeAt(0);
+    }
 
-        e.preventDefault();
-
-        const range = selection.getRangeAt(0);
-        const context = getQuoteContext(range);
-        highlightRange(range);
-        selection.removeAllRanges();
+    function hideButton() {
         popupBtn.style.display = 'none';
         pendingRange = null;
+    }
 
-        if (!isExtensionValid()) return;
+    function save(range) {
+        const text = range.toString().replace(/[ \t]*\n\s*/g, ' ').trim();
+        if (!text || !isValid()) return;
+        const context = getQuoteContext(range);
+        const id = FF.newId();
+        const quote = {
+            id,
+            text,
+            title: document.title || 'Untitled Page',
+            url: window.location.href,
+            savedAt: new Date().toISOString(),
+            contextBefore: context.before,
+            contextAfter: context.after
+        };
+        highlightRange(range, id);
+        window.getSelection().removeAllRanges();
+        hideButton();
+        FF.saveQuote(quote).then(({ id: savedId }) => {
+            // Same passage saved before: point the new marks at the existing quote.
+            if (savedId !== id) marksFor(id).forEach((m) => { m.dataset.ffId = savedId; });
+        }).catch((e) => console.warn('Firefly Book could not save:', e.message));
+    }
 
-        try {
-            chrome.storage.local.get(['saved_snippets'], (result) => {
-                if (chrome.runtime.lastError) {
-                    console.warn('Storage error:', chrome.runtime.lastError.message);
-                    return;
-                }
-                const snippets = result.saved_snippets || [];
-                snippets.push({
-                    text: selectedText,
-                    title: document.title || 'Untitled Page',
-                    url: window.location.href,
-                    savedAt: new Date().toISOString(),
-                    contextBefore: context.before,
-                    contextAfter: context.after
-                });
-                chrome.storage.local.set({ saved_snippets: snippets }, () => {
-                    if (chrome.runtime.lastError) {
-                        console.warn('Storage error:', chrome.runtime.lastError.message);
-                    }
-                });
-            });
-        } catch (err) {
-            console.warn('Extension context lost during save:', err.message);
+    // Only react to real input: a web page can fake events with scripts.
+    document.addEventListener('mouseup', (e) => {
+        if (!e.isTrusted || popupBtn.contains(e.target)) return;
+        const { clientX, clientY } = e;
+        // Wait a tick: clicking inside a selection clears it just after mouseup.
+        setTimeout(() => {
+            const range = selectedRange();
+            if (!range) return hideButton();
+            pendingRange = range.cloneRange();
+            const SIZE = 42, GAP = 8;
+            let top = clientY - SIZE - GAP;
+            if (top < 0) top = clientY + GAP;
+            const left = Math.max(2, Math.min(clientX - SIZE / 2, window.innerWidth - SIZE - 18));
+            const base = document.documentElement.getBoundingClientRect();
+            const positioned = getComputedStyle(document.documentElement).position !== 'static';
+            popupBtn.style.top = `${top + (positioned ? -base.top : window.scrollY)}px`;
+            popupBtn.style.left = `${left + (positioned ? -base.left : window.scrollX)}px`;
+            popupBtn.style.display = 'inline-flex';
+        }, 0);
+    });
+
+    document.addEventListener('mousedown', (e) => {
+        if (!popupBtn.contains(e.target)) hideButton();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.isTrusted && (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+            const range = selectedRange();
+            if (!range) return;
+            e.preventDefault();
+            save(range);
         }
-    }
-}, true);
+    }, true);
 
-popupBtn.addEventListener('click', () => {
-    if (!pendingRange) return;
-    if (!isExtensionValid()) {
-        popupBtn.remove();
-        return;
-    }
+    popupBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    popupBtn.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
+        if (!isValid()) return popupBtn.remove();
+        if (pendingRange) save(pendingRange);
+    });
 
-    const selectedText = pendingRange.toString().trim();
-    if (!selectedText) return;
+    // ---- Restore highlights, and keep the page in step with the library -------
 
-    const context = getQuoteContext(pendingRange);
+    let pending = [];
 
-    highlightRange(pendingRange);
-
-    pendingRange = null;
-    popupBtn.style.display = 'none';
-    window.getSelection().removeAllRanges();
-
-    try {
-        chrome.storage.local.get(['saved_snippets'], (result) => {
-            if (chrome.runtime.lastError) {
-                console.warn('Storage error:', chrome.runtime.lastError.message);
-                return;
+    function attemptRestore() {
+        pending = pending.filter((quote) => {
+            if (marksFor(quote.id).length) return false;
+            try {
+                const range = FF.findQuoteRange(FF.buildIndex(document.body), quote);
+                if (!range) return true;
+                highlightRange(range, quote.id);
+                return false;
+            } catch (e) {
+                return true;
             }
-            const snippets = result.saved_snippets || [];
-
-            const newSnippet = {
-                text: selectedText,
-                title: document.title || 'Untitled Page',
-                url: window.location.href,
-                savedAt: new Date().toISOString(),
-                contextBefore: context.before,
-                contextAfter: context.after
-            };
-
-            snippets.push(newSnippet);
-
-            chrome.storage.local.set({ saved_snippets: snippets }, () => {
-                if (chrome.runtime.lastError) {
-                    console.warn('Storage error:', chrome.runtime.lastError.message);
-                }
-            });
         });
-    } catch (e) {
-        console.warn('Extension context lost during save:', e.message);
-        popupBtn.remove();
     }
-}
 
-
-);
-
-// --- Restore saved highlights on page load ---
-
-function normalizeWs(text) {
-    return (text || '').replace(/\s+/g, ' ').trim();
-}
-
-// Walk every visible text node and build a whitespace-normalized string plus a
-// per-character map back to the originating { node, offset } so a match in the
-// normalized string can be turned into a precise DOM Range.
-function buildTextIndex(root) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-            if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
-            const parent = node.parentNode;
-            if (!parent) return NodeFilter.FILTER_REJECT;
-            const tag = parent.nodeName;
-            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
-            return NodeFilter.FILTER_ACCEPT;
-        }
-    });
-
-    let norm = '';
-    const map = []; // map[i] -> { node, offset } for normalized char i
-    let prevWasSpace = false;
-    let node;
-    while ((node = walker.nextNode())) {
-        const text = node.nodeValue;
-        for (let i = 0; i < text.length; i++) {
-            const isSpace = /\s/.test(text[i]);
-            if (isSpace) {
-                if (prevWasSpace) continue;
-                norm += ' ';
-                map.push({ node, offset: i });
-                prevWasSpace = true;
-            } else {
-                norm += text[i];
-                map.push({ node, offset: i });
-                prevWasSpace = false;
-            }
-        }
+    async function sync() {
+        if (!isValid()) return;
+        const data = FF.normalize(await FF.storage.get(['saved_snippets', 'collections']));
+        const here = FF.pageKey(window.location.href);
+        const quotes = data.saved_snippets.filter((q) => q.text && FF.pageKey(q.url) === here);
+        const ids = new Set(data.saved_snippets.map((q) => q.id));
+        document.querySelectorAll('mark.ts-ext-highlight[data-ff-id]').forEach((mark) => {
+            if (!ids.has(mark.dataset.ffId)) removeHighlight(mark);
+        });
+        pending = quotes.filter((q) => !marksFor(q.id).length);
+        attemptRestore();
     }
-    return { norm, map };
-}
 
-// Locate one saved snippet on the page and re-wrap it. Returns true if it was
-// found (or already highlighted), false if the text isn't on the page yet.
-function highlightSavedSnippet(snippet) {
-    try {
-        const target = normalizeWs(snippet.text);
-        if (!target) return false;
+    async function init() {
+        const settings = await FF.storage.get(['highlight_color']);
+        highlightColor = settings.highlight_color || FF.DEFAULTS.highlight_color;
+        await sync();
 
-        const { norm, map } = buildTextIndex(document.body);
-        const before = normalizeWs(snippet.contextBefore);
-        const after = normalizeWs(snippet.contextAfter);
-
-        // Find the occurrence whose neighbouring text best matches the stored context.
-        let bestIdx = -1;
-        let bestScore = -1;
-        let from = 0;
-        while (true) {
-            const idx = norm.indexOf(target, from);
-            if (idx === -1) break;
-            const pre = norm.slice(0, idx).trimEnd();
-            const post = norm.slice(idx + target.length).trimStart();
-            let score = 0;
-            if (before && pre.endsWith(before)) score++;
-            if (after && post.startsWith(after)) score++;
-            if (score > bestScore) { bestScore = score; bestIdx = idx; }
-            if (score === 2) break; // perfect context match, stop early
-            from = idx + 1;
-        }
-        if (bestIdx === -1) return false;
-
-        const startInfo = map[bestIdx];
-        const endInfo = map[bestIdx + target.length - 1];
-        if (!startInfo || !endInfo) return false;
-
-        // Already wrapped by an earlier pass / live save — treat as done.
-        const startParent = startInfo.node.parentNode;
-        if (startParent && startParent.closest && startParent.closest('.ts-ext-highlight')) return true;
-
-        const range = document.createRange();
-        range.setStart(startInfo.node, startInfo.offset);
-        range.setEnd(endInfo.node, endInfo.offset + 1);
-        highlightRange(range);
-        return true;
-    } catch (e) {
-        return false;
-    }
-}
-
-let restorePending = null;
-
-function attemptRestore() {
-    if (!restorePending || restorePending.length === 0) return;
-    const stillPending = [];
-    restorePending.forEach((snippet) => {
-        if (!highlightSavedSnippet(snippet)) stillPending.push(snippet);
-    });
-    restorePending = stillPending;
-}
-
-function restoreHighlights() {
-    if (!isExtensionValid()) return;
-    try {
-        chrome.storage.local.get(['saved_snippets', 'collections'], (res) => {
-            if (chrome.runtime.lastError) return;
-            const url = window.location.href;
-            const candidates = [];
-            (res.saved_snippets || []).forEach((s) => candidates.push(s));
-            const collections = res.collections || {};
-            Object.values(collections).forEach((arr) => (arr || []).forEach((s) => candidates.push(s)));
-
-            // Keep only quotes from this exact page, de-duplicated by text + context.
-            const seen = new Set();
-            restorePending = [];
-            candidates.forEach((s) => {
-                if (!s || typeof s !== 'object' || s.url !== url || !s.text) return;
-                const key = `${s.text}|${s.contextBefore || ''}|${s.contextAfter || ''}`;
-                if (seen.has(key)) return;
-                seen.add(key);
-                restorePending.push(s);
+        // Content that renders after load: retry for a while when it changes.
+        if (pending.length) {
+            let timer = null;
+            const observer = new MutationObserver(() => {
+                clearTimeout(timer);
+                timer = setTimeout(() => {
+                    attemptRestore();
+                    if (!pending.length) observer.disconnect();
+                }, 400);
             });
-
-            attemptRestore();
-            // Retry once for content that renders slightly after load.
+            observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+            setTimeout(() => observer.disconnect(), 20000);
             setTimeout(attemptRestore, 1200);
-        });
-    } catch (e) {
-        // extension context invalidated; ignore
-    }
-}
+        }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', restoreHighlights);
-} else {
-    restoreHighlights();
-}
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area !== 'local') return;
+            if (changes.highlight_color) {
+                highlightColor = changes.highlight_color.newValue || FF.DEFAULTS.highlight_color;
+                document.querySelectorAll('mark.ts-ext-highlight').forEach(styleMark);
+            }
+            if (changes.saved_snippets) sync().catch(() => {});
+        });
+    }
+
+    // The browser's own PDF viewer can't be highlighted, so offer ours.
+    function offerPdfReader() {
+        const bar = document.createElement('button');
+        bar.type = 'button';
+        bar.className = 'ts-ext-pdf-btn';
+        bar.textContent = 'Highlight this PDF in Firefly Book';
+        bar.addEventListener('click', (e) => {
+            if (e.isTrusted && isValid()) chrome.runtime.sendMessage({ type: 'ff-open-pdf' });
+        });
+        document.documentElement.appendChild(bar);
+    }
+
+    if (document.contentType === 'application/pdf') offerPdfReader();
+    else init().catch(() => { /* extension context invalidated */ });
+})();

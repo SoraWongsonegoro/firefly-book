@@ -1,613 +1,74 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="utf-8">
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-
-        /* Primary font is Cambria, small numeric/text UI uses Arial */
-        body {
-            width: 600px;
-            height: 560px;
-            font-family: Cambria, "Times New Roman", serif;
-            background: #ffffff;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-            color: #111;
-            padding: 12px 12px 12px 12px;
-        }
-
-        /* --- Tab Bar --- */
-        #tab-bar {
-            display: flex;
-            gap: 10px;
-            padding: 6px 0 12px 0;
-            align-items: center;
-            border-bottom: 1px solid #e6e6e6;
-            margin-bottom: 8px;
-        }
-        .tab {
-            padding: 5px 10px;
-            color: #222;
-            cursor: pointer;
-            font-size: 13px;
-            font-family: Cambria, "Times New Roman", serif;
-            user-select: none;
-            border-radius: 3px;
-            white-space: nowrap;
-        }
-        .tab.active {
-            background: #c21b1b;
-            color: #fff;
-            box-shadow: inset 0 -3px 0 rgba(0,0,0,0.05);
-            padding: 6px 12px;
-        }
-        .search-input {
-            flex: 1;
-            min-width: 110px;
-            max-width: 220px;
-            padding: 6px 10px;
-            border: 1px solid #d1d1d1;
-            border-radius: 8px;
-            font-size: 13px;
-            font-family: Arial, sans-serif;
-            color: #111;
-            background: #fafafa;
-        }
-        .search-input:focus {
-            outline: none;
-            border-color: #c21b1b;
-            background: white;
-        }
-
-        .settings-btn {
-            width: 34px;
-            height: 34px;
-            border: none;
-            border-radius: 50%;
-            background: #f4f4f4;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            color: #111;
-            font-size: 16px;
-            font-family: Arial, sans-serif;
-        }
-        .settings-btn:hover {
-            background: #eaeaea;
-        }
-
-        /* --- Pages --- */
-        #page-container {
-            flex: 1;
-            overflow: hidden;
-            position: relative;
-        }
-        .page {
-            display: none;
-            flex-direction: column;
-            height: 100%;
-            padding: 4px 2px 16px 2px;
-            overflow-y: auto;
-        }
-        .page.active { display: flex; }
-
-        /* --- Toolbar row (search + add collection) --- */
-        .toolbar {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 14px;
-            flex-shrink: 0;
-            position: relative;
-            overflow: visible;
-        }
-        .toolbar-icon {
-            width: 34px;
-            height: 34px;
-            border: none;
-            border-radius: 10px;
-            background: #f4f4f4;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            color: #111;
-            font-size: 18px;
-            font-weight: 700;
-            line-height: 1;
-        }
-        .toolbar-icon:hover { background: #eaeaea; }
-        #new-collection-popup {
-            position: absolute;
-            top: 50px;
-            right: 0;
-            background: white;
-            border: 1px solid #d8d8d8;
-            box-shadow: 0 8px 24px rgba(0,0,0,0.14);
-            border-radius: 12px;
-            padding: 14px;
-            display: none;
-            width: 260px;
-            z-index: 999;
-        }
-        #new-collection-popup.visible { display: block; }
-        #new-collection-popup::before {
-            content: '';
-            position: absolute;
-            top: -7px;
-            right: 20px;
-            width: 14px;
-            height: 14px;
-            background: white;
-            transform: rotate(45deg);
-            border-left: 1px solid #d8d8d8;
-            border-top: 1px solid #d8d8d8;
-        }
-        #new-collection-popup input {
-            width: 100%;
-            padding: 9px 10px;
-            border: 1px solid #d1d1d1;
-            border-radius: 8px;
-            font-size: 13px;
-            font-family: Arial, sans-serif;
-            margin-bottom: 10px;
-            background: #fafafa;
-        }
-        #new-collection-popup input:focus {
-            outline: none;
-            border-color: #c21b1b;
-            background: white;
-        }
-        #new-collection-popup button {
-            position: absolute;
-            right: 14px;
-            bottom: 14px;
-            width: 38px;
-            height: 38px;
-            padding: 0;
-            border: none;
-            border-radius: 50%;
-            background: #ffffff;
-            color: #111;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 6px 18px rgba(0,0,0,0.12);
-            transition: background 120ms ease, transform 120ms ease;
-        }
-        #new-collection-popup button:hover {
-            background: #c21b1b;
-            transform: translateY(-1px);
-        }
-        #new-collection-popup button svg path {
-            stroke: currentColor;
-        }
-
-        /* --- Removed clear button (UI requirement) --- */
-
-        /* --- Section headers --- */
-        .section-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 6px 4px;
-            font-weight: bold;
-            font-size: 13px;
-            color: #333;
-            margin: 8px 0 6px 0;
-        }
-        .section-header .chevron { font-size: 11px; color: #666; }
-        .delete-btn {
-            background: none;
-            border: none;
-            color: #dc3545;
-            cursor: pointer;
-            font-size: 12px;
-            padding: 0 0 0 8px;
-        }
-        .delete-btn:hover { color: #a71d2a; }
-
-        /* --- Snippet cards --- */
-        .snippet-list { margin-bottom: 8px; }
-        .snippet-card {
-            background: transparent;
-            padding: 12px 12px;
-            margin: 0;
-            font-size: 15px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            border-bottom: 1px solid #dcdcdc;
-            position: relative;
-            padding-top: 8px;
-            padding-bottom: 8px;
-            transition: transform 80ms ease;
-            border-radius: 6px;
-        }
-        .snippet-body { flex: 1; min-width: 0; }
-        .snippet-title { display:block; font-size:12px; font-weight:400; color:#111; font-family:Cambria, "Times New Roman", serif; margin-bottom:4px; }
-        .snippet-text { word-wrap: break-word; color: #111; font-size:17px; line-height:1.28; font-family: Cambria, "Times New Roman", serif; margin-top:6px; margin-bottom:6px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-        .search-highlight { background: #fff09e; color: #111; padding: 0 2px; border-radius: 2px; }
-        .snippet-source { display:block; font-size:11px; color:#666; font-family:Arial, sans-serif; }
-
-        /* Remove underlines globally and style title links on hover */
-        a { text-decoration: none; color: inherit; }
-        .title-link { text-decoration: none; color: inherit; transition: color 120ms ease, text-shadow 120ms ease; }
-        /* Clickable links glow red on hover */
-        a[href]:hover, .title-link:hover {
-            color: #c21b1b;
-            cursor: pointer;
-        }
-
-        /* Small icon actions in upper-right of each snippet card - hidden until hover */
-        .card-actions {
-            position: absolute;
-            top: 6px;
-            right: 6px;
-            display: flex;
-            gap: 4px;
-            align-items: center;
-            background: #c21b1b;
-            border-radius: 8px;
-            padding: 3px 6px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.22);
-            opacity: 0;
-            pointer-events: none;
-            transition: opacity 120ms ease;
-        }
-        .snippet-card:hover .card-actions {
-            opacity: 1;
-            pointer-events: auto;
-        }
-        .icon-btn {
-            width: 22px;
-            height: 22px;
-            padding: 2px;
-            border: none;
-            background: transparent;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            color: inherit;
-        }
-        .card-actions .icon-btn { color: #fff; }
-        .card-actions .icon-btn:hover { opacity: 0.8; }
-        .icon-btn svg { width: 16px; height: 16px; }
-        .copy-tooltip {
-            position: absolute;
-            top: 12px;
-            right: 60px;
-            background: rgba(255,255,255,0.95);
-            color: #111;
-            border-radius: 14px;
-            padding: 4px 8px;
-            font-size: 11px;
-            font-family: Arial, sans-serif;
-            box-shadow: 0 1px 6px rgba(0,0,0,0.12);
-            opacity: 0;
-            transform: translateY(-4px);
-            pointer-events: none;
-            transition: opacity 120ms ease, transform 120ms ease;
-        }
-        .copy-tooltip.visible {
-            opacity: 1;
-            transform: translateY(0);
-        }
-        .snippet-controls {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            min-width: 90px;
-        }
-    
-        .move-select {
-            font-size: 11px;
-            padding: 2px;
-            border: 1px solid #ccc;
-            border-radius: 3px;
-            width: 100%;
-        }
-        .move-btn {
-            font-size: 11px;
-            padding: 3px 6px;
-            background: #007bff;
-            color: white;
-            border: none;
-            border-radius: 3px;
-            cursor: pointer;
-            width: 100%;
-        }
-        .move-btn:hover { background: #0056b3; }
-
-        /* --- Collection page --- */
-        /* Collections grid with vertical cards */
-        #collections-list {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            grid-auto-rows: minmax(86px, auto);
-            gap: 10px;
-            align-items: start;
-            width: 100%;
-        }
-
-        .collection-card {
-            background: white;
-            border: 1px solid #e6e6e6;
-            border-radius: 10px;
-            padding: 12px 14px 18px;
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 10px;
-            min-height: 86px;
-            position: relative;
-        }
-        .collection-card:hover { box-shadow: 0 4px 14px rgba(0,0,0,0.08); background: #c21b1b; color: #fff; }
-        .collection-card:hover .title, .collection-card:hover .count { color: #fff; }
-        .collection-card .card-actions {
-            position: absolute;
-            bottom: 8px;
-            right: 8px;
-            top: auto;
-            display: flex;
-            gap: 6px;
-            align-items: center;
-        }
-        .collection-card .chev { color: currentColor; }
-        .collection-card .meta {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .collection-card .title { font-family: Cambria, "Times New Roman", serif; font-size:16px; font-weight:700; line-height:1.3; }
-        .collection-card .count { font-family: Arial, sans-serif; font-size:11px; color:#666; font-weight:700; }
-        .collection-card .chev { font-size:22px; color:#111; }
-        .page-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 10px 14px;
-            border-bottom: 1px solid #dadada;
-            background: transparent;
-            border-radius: 8px;
-        }
-        .page-item:hover { background: #c21b1b; color: #fff; }
-        .page-item:hover .title, .page-item:hover .count { color: #fff; }
-        .page-item .chev { color: currentColor; }
-        .page-item:last-child { border-bottom: none; }
-        .page-item .meta {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .page-item .title { font-family: Cambria, "Times New Roman", serif; font-size:16px; font-weight:700; line-height:1.2; color:#111; }
-        .page-item .count { font-family: Arial, sans-serif; font-size:11px; color:#666; letter-spacing: 0.1px; }
-        .page-item .chev { font-size:24px; color:#111; }
-        #page-count-header { font-size: 12px; font-family: Arial, sans-serif; color: #555; margin: 0 0 10px 0; text-transform: uppercase; letter-spacing: 0.9px; }
-
-        /* --- Collection detail (back button + snippets) --- */
-        #back-btn {
-            background: none;
-            border: none;
-            color: #007bff;
-            cursor: pointer;
-            font-size: 13px;
-            margin-bottom: 10px;
-            padding: 0;
-            flex-shrink: 0;
-        }
-        #back-btn:hover { text-decoration: underline; }
-        .back-btn {
-            background: none;
-            border: none;
-            color: #007bff;
-            cursor: pointer;
-            font-size: 13px;
-            margin-bottom: 10px;
-            padding: 0;
-            flex-shrink: 0;
-        }
-        .back-btn:hover { text-decoration: underline; }
-        #collection-detail-title {
-            font-size: 15px;
-            font-weight: bold;
-            color: #333;
-            margin-bottom: 10px;
-            flex-shrink: 0;
-        }
-
-        .empty-msg {
-            font-size: 13px;
-            color: #888;
-            padding: 6px 0;
-        }
-
-        /* Small UI text (countson, numbers) should use Arial per spec */
-        .small-count { font-family: Arial, sans-serif; }
-
-        /* Quick fade animation for appearing elements */
-        .fade { opacity: 0; animation: fadeIn 180ms ease-out forwards; }
-        @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-    </style>
+    <title>Firefly Book</title>
+    <link rel="stylesheet" href="theme.css">
+    <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 
-    <!-- Tab Bar -->
-    <div id="tab-bar">
-        <div class="tab active" data-tab="all">All Quotes</div>
-        <div class="tab" data-tab="by-site">Quotes by Page</div>
-        <div class="tab" data-tab="collections">Collections</div>
+    <header>
+        <nav class="tabs">
+            <button type="button" class="tab active" data-tab="all">All Quotes</button>
+            <button type="button" class="tab" data-tab="by-site">Quotes by Page</button>
+            <button type="button" class="tab" data-tab="collections">Collections</button>
+        </nav>
         <input id="search-input" class="search-input" type="search" placeholder="Search..." aria-label="Search quotes" />
-        <button id="select-mode-btn" class="settings-btn" title="Select quotes" style="font-size:13px; font-weight:500; min-width:64px; padding:0 10px; border-radius:8px;">Select</button>
-        <button id="info-btn" class="settings-btn" title="How to use">?</button>
-        <button id="settings-btn" class="settings-btn" title="Settings">⚙</button>
+        <button type="button" id="random-btn" class="round-btn" data-tip="Random quote" aria-label="Random quote">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="15.5" cy="15.5" r="1"/></svg>
+        </button>
+        <button type="button" id="focus-btn" class="round-btn" data-tip="Focus session" aria-label="Focus session">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/></svg>
+        </button>
+        <button type="button" id="pdf-btn" class="round-btn" data-tip="PDF reader" aria-label="PDF reader">
+            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+        </button>
+        <button type="button" id="select-mode-btn" class="round-btn" data-tip="Select" aria-label="Select">
+            <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        </button>
+        <button type="button" id="info-btn" class="round-btn" data-tip="How to use" aria-label="How to use">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+        </button>
+        <button type="button" id="settings-btn" class="round-btn" data-tip="Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+    </header>
+
+    <div id="focus-banner" class="banner focus" hidden>
+        <span class="pulse"></span>
+        <span class="banner-text"></span>
+        <button type="button" id="focus-view">View</button>
+        <button type="button" id="focus-end">End session</button>
     </div>
 
-    <!-- Page Container -->
-    <div id="page-container">
-
-        <!-- All Quotes -->
-        <div class="page active" id="page-all">
-            <div id="all-quotes-list"></div>
-        </div>
-
-        <!-- By Website -->
-        <div class="page" id="page-by-site">
-            <div id="by-site-list"></div>
-
-            <!-- Page Detail (hidden until a page is clicked) -->
-            <div id="page-detail" style="display:none; flex-direction:column; height:100%;">
-                <button id="page-back-btn" class="back-btn">&lt; Back</button>
-                <div id="page-detail-title" style="font-weight:bold; margin-bottom:8px;"></div>
-                <div id="page-detail-list"></div>
-            </div>
-        </div>
-
-        <!-- Collections -->
-        <div class="page" id="page-collections">
-            <div class="toolbar">
-                <button id="show-collection-popup" class="toolbar-icon" title="New collection">+</button>
-                <div id="new-collection-popup">
-                    <input id="new-collection-input" type="text" placeholder="New collection name..." />
-                    <button id="new-collection-btn" title="Create collection">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <path d="M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" stroke="#111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                            <path d="M8 9h8M8 13h8M8 17h5" stroke="#111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                    </button>
-                </div>
-            </div>
-            <div id="collections-list"></div>
-
-            <!-- Collection Detail (hidden until a collection is clicked) -->
-            <div id="collection-detail" style="display:none; flex-direction:column; height:100%;">
-                <button id="back-btn">← Back</button>
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <div id="collection-detail-title"></div>
-                    <button id="delete-collection-btn" class="icon-btn" title="Delete collection" style="width:22px; height:22px; padding:2px; display:flex; align-items:center; justify-content:center;">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                    </button>
-                </div>
-                <div id="collection-detail-list"></div>
-            </div>
-        </div>
-
-    </div>
-    <div id="pager-row" style="display:none; align-items:center; justify-content:center; gap:12px; padding:8px 0 6px 0; border-top:1px solid #eee; margin-top:6px;">
-        <button id="pager-prev" style="background:none;border:none;font-family:Arial,sans-serif;cursor:pointer">&lt;</button>
-        <div id="pager-info" class="small-count"></div>
-        <button id="pager-next" style="background:none;border:none;font-family:Arial,sans-serif;cursor:pointer">&gt;</button>
+    <div id="pdf-banner" class="banner suggest" hidden>
+        <span class="banner-text">This tab is a PDF. Open it in the Firefly reader to highlight it.</span>
+        <button type="button" id="pdf-banner-open">Open in reader</button>
     </div>
 
-    <!-- Quote Detail Modal -->
-    <div id="quote-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:999; align-items:center; justify-content:center;">
-        <div style="background:white; border-radius:12px; padding:22px; width:420px; max-height:480px; display:flex; flex-direction:column; box-shadow:0 4px 20px rgba(0,0,0,0.2); position:relative;">
-          <div id="quote-modal-scroll" style="flex:1 1 auto; min-height:0; overflow-y:auto;">
-            <div id="quote-modal-combined" style="font-size:16px; color:#777; line-height:1.5; padding:8px 0; font-family:Cambria,'Times New Roman',serif; display:none; word-wrap:break-word;"></div>
-            <div id="quote-modal-annotation-row" style="margin-top:2px;">
-                <div id="quote-modal-annotation-display" style="display:none; gap:7px; align-items:flex-start; font-family:Cambria,'Times New Roman',serif; font-style:italic; color:#444; font-size:15.5px; line-height:1.5; word-wrap:break-word; cursor:text;"></div>
-                <button id="quote-modal-annotation-add" type="button" style="display:inline-flex; align-items:center; gap:6px; background:none; border:none; color:#999; font-size:13px; cursor:pointer; padding:4px 0; font-family:Arial,sans-serif;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path></svg>
-                    Add annotation
-                </button>
-                <textarea id="quote-modal-annotation-input" placeholder="Add a note, then press Enter to save&hellip;" rows="2" style="display:none; width:100%; box-sizing:border-box; margin-top:4px; font-family:Cambria,'Times New Roman',serif; font-style:italic; color:#555; font-size:14px; line-height:1.5; border:1px solid #ddd; border-radius:6px; padding:8px; resize:vertical;"></textarea>
-            </div>
-            <div id="quote-modal-saved-at" style="font-size:12px; color:#666; margin-top:10px; font-family:Arial,sans-serif; display:none;"></div>
-            <a id="quote-modal-source" class="title-link" target="_blank" style="font-size:11px; color:#666; font-family:Arial,sans-serif; margin-top:8px; display:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></a>
-          </div>
-            <div style="display:flex; gap:0; margin-top:12px;">
-                <button id="quote-modal-copy" style="flex:1; padding:8px; background:#111; color:#fff; border:none; border-radius:6px 0 0 6px; cursor:pointer; font-size:13px; font-family:Arial,sans-serif;">Copy highlight</button>
-                <button id="quote-modal-png" style="flex:1; padding:8px; background:#fff; color:#111; border:1px solid #ccc; border-radius:0 6px 6px 0; border-left:none; cursor:pointer; font-size:13px; font-family:Arial,sans-serif;">Save as PNG</button>
-            </div>
-            <div id="quote-modal-tooltip" style="position:absolute; bottom:24px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.85); color:#fff; border-radius:8px; padding:6px 12px; font-size:11px; font-family:Arial,sans-serif; white-space:nowrap; opacity:0; pointer-events:none; transition:opacity 140ms ease; z-index:1001;"></div>
-            <button id="quote-modal-cancel" style="margin-top:12px; width:100%; padding:8px; background:#f4f4f4; border:none; border-radius:6px; cursor:pointer; font-size:13px; font-family:Arial,sans-serif;">Close</button>
-        </div>
-    </div>
-    
-    <!-- Move Modal -->
-    <div id="move-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:999; align-items:center; justify-content:center;">
-        <div style="background:white; border-radius:8px; padding:18px; width:260px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
-            <div id="move-modal-title" style="font-weight:bold; font-size:14px; margin-bottom:12px; color:#333;">Move to collection</div>
-            <div id="move-modal-options"></div>
-            <button id="move-modal-cancel" style="margin-top:12px; width:100%; padding:7px; background:#e9ecef; border:none; border-radius:4px; cursor:pointer; font-size:13px;">Cancel</button>
-        </div>
+    <main id="view"></main>
+
+    <div id="pager-row" hidden>
+        <button type="button" id="pager-prev" aria-label="Previous page">&lt;</button>
+        <div id="pager-info"></div>
+        <button type="button" id="pager-next" aria-label="Next page">&gt;</button>
     </div>
 
     <!-- Selection Hotbar -->
-    <div id="selection-hotbar" style="display:none; position:fixed; bottom:0; left:0; right:0; background:#c21b1b; padding:10px 14px; z-index:1100; align-items:center; gap:8px; border-top:none;">
-        <span id="hotbar-count" style="color:#fff; font-size:13px; font-weight:500; flex:1; font-family:Arial,sans-serif;">0 selected</span>
-        <button id="hotbar-select-all" style="background:rgba(255,255,255,0.13); color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:Arial,sans-serif;">Select all</button>
-        <button id="hotbar-move" style="background:rgba(255,255,255,0.13); color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:Arial,sans-serif;">Move</button>
-        <button id="hotbar-export" style="background:rgba(255,255,255,0.13); color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:Arial,sans-serif;">Save</button>
-        <button id="hotbar-copy" style="background:rgba(255,255,255,0.13); color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:Arial,sans-serif;">Copy</button>
-        <button id="hotbar-delete" style="background:#111; color:#fff; border:none; border-radius:8px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:Arial,sans-serif;">Delete</button>
+    <div id="selection-hotbar" hidden>
+        <span id="hotbar-count">0 selected</span>
+        <button type="button" id="hotbar-select-all">Select all</button>
+        <button type="button" id="hotbar-move">Move</button>
+        <button type="button" id="hotbar-export">Save</button>
+        <button type="button" id="hotbar-copy">Copy</button>
+        <button type="button" id="hotbar-delete" class="strong">Delete</button>
     </div>
 
-    <!-- Copy Options Modal -->
-    <div id="copy-options-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:1200; align-items:center; justify-content:center;">
-    <div style="background:white; border-radius:12px; padding:22px; width:320px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
-        <div style="font-size:15px; font-weight:700; font-family:Cambria,'Times New Roman',serif; color:#111; margin-bottom:16px;">Copy options</div>
-        <label style="display:flex; align-items:center; gap:10px; font-size:13px; font-family:Arial,sans-serif; color:#333; margin-bottom:12px; cursor:pointer;">
-            <input type="checkbox" id="copy-opt-source" checked style="width:15px;height:15px;accent-color:#c21b1b;"> Include source name
-        </label>
-        <label style="display:flex; align-items:center; gap:10px; font-size:13px; font-family:Arial,sans-serif; color:#333; margin-bottom:12px; cursor:pointer;">
-            <input type="checkbox" id="copy-opt-url" checked style="width:15px;height:15px;accent-color:#c21b1b;"> Include URL
-        </label>
-        <label style="display:flex; align-items:center; gap:10px; font-size:13px; font-family:Arial,sans-serif; color:#333; margin-bottom:20px; cursor:pointer;">
-            <input type="checkbox" id="copy-opt-date" checked style="width:15px;height:15px;accent-color:#c21b1b;"> Include date saved
-        </label>
-        <div style="display:flex; gap:8px;">
-            <button id="copy-options-cancel" style="flex:1; padding:10px; background:#f4f4f4; border:none; border-radius:8px; cursor:pointer; font-size:13px; font-family:Arial,sans-serif;">Cancel</button>
-            <button id="copy-options-confirm" style="flex:1; padding:10px; background:#111; color:#fff; border:none; border-radius:8px; cursor:pointer; font-size:13px; font-family:Arial,sans-serif;">Copy</button>
-        </div>
-    </div>
-</div>
+    <div id="modal" class="overlay" hidden></div>
+    <div id="toast" role="status"></div>
 
-<div id="info-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:1200; align-items:center; justify-content:center;">
-    <div style="background:white; border-radius:14px; padding:26px; width:480px; max-height:480px; display:flex; flex-direction:column; box-shadow:0 8px 30px rgba(0,0,0,0.18);">
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; flex-shrink:0;">
-            <div style="font-size:17px; font-weight:700; font-family:Cambria,'Times New Roman',serif; color:#111;">How to use</div>
-            <button id="info-modal-close" style="background:none; border:none; font-size:20px; cursor:pointer; color:#666; line-height:1; padding:0;">✕</button>
-        </div>
-        <div id="info-modal-content" style="overflow-y:auto; flex:1; font-size:13px; font-family:Arial,sans-serif; color:#333; line-height:1.7;">
-            
-            
-            <p>To start, go to any webpage and select some text by left-clicking and dragging. Floating above the blue-selected text, a “save” icon should appear. Click the save icon to “highlight” the quote and save it to your dashboard.</p>  
-            
-            <img id="step 1" src="images/step 1.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-            <img id="step 2" src="images/step 2.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-
-            <p>After saving a quote, you can click on the quote in the popup to view more details, including the full text, source, and date saved. From there, you can also copy the quote or save it as a PNG image.</p>
-            <img id="step 3" src="images/step 3.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-            <img id="step 4" src="images/step 4.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-            
-            <p>To organize your quotes, you can move them to a collection. First, navigate to the Collections tab. Then, create collections based on how you wish to organize your quotes. Next, return to the “All Quotes” tab, find the quote you wish to sort, hover over the quote, and click the folder button. A selection screen will allow you to choose which collection the quote goes into. </p>
-            <img id="step 5" src="images/step 5.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-            <img id="step 6" src="images/step 6.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-
-
-            <p>There are also options to copy and delete the quote when a quote is hovered over. In the collections tab, you can see all the quotes in one collection by clicking on a collection tab. Additionally, you can also delete a collection without deleting the quotes inside it. </p>
-            <br />
-            <p>To find quotes from a specific website, you can see quotes sorted by the website they are from in the “Quotes by Page” tab. To find quotes by a specific keyword, there is a search bar function that will only show quotes with that specific keyword or phrase. </p>
-            <br />
-            <p>For performing the same operation on multiple quotes, there is a select feature that allows you to batch select quotes to move, copy, export, or delete them. To access the selection view, click the top right “Select” button, which will make checkboxes appear next to quotes. Click on the checkbox to select the quote. There is also a select all button at the bottom of the screen. To exit the selection view, click the “Select” button again. </p>
-            <img id="step 7" src="images/step 7.png" style="width:100%; border-radius:8px; margin:10px 0; border:2px solid #c21b1b;" />
-
-            <p>For faster highlights, use Ctrl+Shift+S to highlight and save selected text. In the settings, you can customize quote sorting and the color of highlights.</p>
-            <br />
-            <p>Finally, you can export your quotes as a database file that can imported into other applications. Similarly, you can import database files from other users to share quotes.</p>
-            
-        </div>
-        <button id="info-modal-done" style="margin-top:18px; width:100%; padding:11px; background:#c21b1b; color:#fff; border:none; border-radius:10px; cursor:pointer; font-size:13px; font-family:Arial,sans-serif; flex-shrink:0;">Got it!</button>
-    </div>
-</div>
-
+    <script src="core.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>
