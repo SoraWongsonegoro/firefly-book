@@ -10,6 +10,7 @@
         page_size: '20', // '0' means pageless scrolling
         title_mode: 'always', // page titles: 'always', 'hover' or 'never'
         quicksave_collection: 'favorites',
+        excluded_collections: [], // their quotes stay out of All Quotes
         focus_session: null
     };
 

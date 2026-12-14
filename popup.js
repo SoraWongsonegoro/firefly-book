@@ -1,7 +1,7 @@
 FF.applyCachedAppearance();
 
 const PAGE_STEP = 30; // rows added at a time when scrolling pageless
-const ANNOTATED = 'Annotated'; // fills itself with every quote that has a note
+const ANNOTATED = 'annotated'; // fills itself with every quote that has a note
 const isFirefox = navigator.userAgent.includes('Firefox');
 
 const state = {
@@ -49,6 +49,8 @@ const ICONS = {
     folder: '<svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
     remove: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>',
+    eye: '<svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><path d="M4 20L20 4"/></svg>',
     pen: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>'
 };
 
@@ -90,6 +92,21 @@ function paged(items) {
     return items.slice((state.page - 1) * size, state.page * size);
 }
 
+const isExcluded = (name) => (state.settings.excluded_collections || []).includes(name);
+const setExcluded = (name, on) => {
+    const others = (state.settings.excluded_collections || []).filter((n) => n !== name);
+    state.settings.excluded_collections = on ? [...others, name] : others;
+    return setSetting('excluded_collections', state.settings.excluded_collections);
+};
+
+// What All Quotes lists: everything not filed in an excluded collection.
+function allViewQuotes() {
+    const hidden = new Set((state.settings.excluded_collections || [])
+        .filter((name) => FF.has(state.collections, name))
+        .flatMap((name) => state.collections[name].map((q) => q.id)));
+    return state.quotes.filter((q) => !hidden.has(q.id));
+}
+
 const inCollection = (name, id) => (state.collections[name] || []).some((q) => q.id === id);
 
 function matches(q) {
@@ -128,7 +145,7 @@ function visibleQuotes() {
     if (state.detail?.type === 'annotated') return sortQuotes(annotated().filter(matches));
     if (state.detail?.type === 'collection') return sortQuotes((state.collections[state.detail.name] || []).filter(matches));
     if (state.detail?.type === 'page') return sortQuotes(pageGroups().find((g) => g.key === state.detail.key)?.quotes || []);
-    return state.tab === 'all' ? sortQuotes(state.quotes.filter(matches)) : [];
+    return state.tab === 'all' ? sortQuotes(allViewQuotes().filter(matches)) : [];
 }
 
 // Delete quotes everywhere, or only take them out of one collection. Both can be undone.
@@ -197,8 +214,13 @@ async function deleteCollection(name) {
         if (data.focus_session?.collection === name) data.focus_session = null;
         return old;
     });
+    const wasExcluded = isExcluded(name);
+    if (wasExcluded) await setExcluded(name, false);
     if (state.detail?.name === name) navigate({ detail: null });
-    toast(`Deleted "${name}"`, () => FF.mutate((data) => { data.collections[name] = list; }));
+    toast(`Deleted "${name}"`, async () => {
+        await FF.mutate((data) => { data.collections[name] = list; });
+        if (wasExcluded) await setExcluded(name, true);
+    });
 }
 
 // ---- Feedback and dialogs ---------------------------------------------------
@@ -457,9 +479,20 @@ function renderCollections(view) {
             state.detail = null;
             return renderCollections(view);
         }
-        view.append(detailHead(name, name === 'favorites' ? null : h('button', {
-            type: 'button', class: 'btn', title: 'Delete collection', icon: ICONS.trash, onclick: () => deleteCollection(name)
-        })));
+        const excluded = isExcluded(name);
+        const exclude = h('button', {
+            type: 'button', class: `round-btn${excluded ? ' on' : ''}`, id: 'exclude-btn', icon: excluded ? ICONS.eyeOff : ICONS.eye,
+            'data-tip': excluded ? 'Excluded from All Quotes. Click to include' : 'Exclude from All Quotes',
+            'aria-label': excluded ? 'Include in All Quotes' : 'Exclude from All Quotes',
+            onclick: async () => {
+                await setExcluded(name, !excluded);
+                toast(excluded ? `“${name}” is back in All Quotes` : `“${name}” is excluded from All Quotes`);
+            }
+        });
+        view.append(detailHead(name, h('div', { class: 'head-tools' }, exclude, name === 'favorites' ? null : h('button', {
+            type: 'button', class: 'round-btn', 'data-tip': 'Delete collection', 'aria-label': 'Delete collection', icon: ICONS.trash,
+            onclick: () => deleteCollection(name)
+        }))));
         const quotes = sortQuotes(state.collections[name].filter(matches));
         if (!quotes.length) return view.append(empty(state.query ? 'No quotes in this collection match your search.' : 'No quotes in this collection yet.'));
         quoteList(view, quotes, true);
@@ -490,7 +523,8 @@ function renderCollections(view) {
     names.forEach((name) => {
         const badges = [
             name === quicksaveName() ? 'Quicksave' : null,
-            name === state.settings.focus_session?.collection ? 'Focus' : null
+            name === state.settings.focus_session?.collection ? 'Focus' : null,
+            isExcluded(name) ? 'Excluded' : null
         ].filter(Boolean).join(' · ');
         grid.append(row('collection-card', () => navigate({ detail: { type: 'collection', name } }),
             meta(name, plural(state.collections[name].length, 'Highlight'), badges ? h('div', { class: 'badge', text: badges }) : null),
@@ -572,7 +606,7 @@ function renderSettings(view) {
                     onclick: async () => {
                         const ok = await confirmDialog('Reset data?', 'This permanently deletes ALL saved quotes and collections and cannot be undone.', 'Delete everything');
                         if (!ok) return;
-                        await FF.storage.set({ saved_snippets: [], collections: { favorites: [] }, focus_session: null });
+                        await FF.storage.set({ saved_snippets: [], collections: { favorites: [] }, focus_session: null, excluded_collections: [] });
                         toast('All data has been reset.');
                     }
                 })),
@@ -621,9 +655,11 @@ function render(animate = false) {
     state.total = null;
     if (state.settingsOpen) renderSettings(view);
     else if (state.tab === 'all') {
-        const quotes = sortQuotes(state.quotes.filter(matches));
+        const quotes = sortQuotes(allViewQuotes().filter(matches));
         if (quotes.length) quoteList(view, quotes, true);
-        else view.append(empty(state.query ? 'No saved quotes match your search.' : 'No saved quotes yet. Select some text on any page, then click the save icon.'));
+        else view.append(empty(state.query ? 'No saved quotes match your search.'
+            : state.quotes.length ? 'All your quotes are in collections you excluded from this view.'
+                : 'No saved quotes yet. Select some text on any page, then click the save icon.'));
     } else if (state.tab === 'by-site') renderPages(view);
     else renderCollections(view);
     view.scrollTop = scroll;
@@ -724,7 +760,7 @@ function openQuoteModal(q, random) {
 let lastRandom = null;
 function showRandom() {
     const pool = state.detail?.type === 'collection' ? state.collections[state.detail.name] || []
-        : state.detail?.type === 'annotated' ? annotated() : state.quotes;
+        : state.detail?.type === 'annotated' ? annotated() : allViewQuotes();
     if (!pool.length) return toast('Save a quote first.');
     const choices = pool.length > 1 ? pool.filter((q) => q.id !== lastRandom) : pool;
     const q = choices[Math.floor(Math.random() * choices.length)];
@@ -855,7 +891,8 @@ function openInfoModal() {
             h('img', { src: 'images/step 1.png', alt: 'Selecting text on a page' }),
             h('img', { src: 'images/step 2.png', alt: 'The saved highlight' }),
             ...p('PDFs', 'Click the PDF icon at the top to open the Firefly reader, then highlight the same way. For a PDF saved on your computer, use Open file in the reader.'),
-            ...p('Annotated', 'Any quote you add a note to shows up in the Annotated collection by itself.'),
+            ...p('Exclude', 'Open a collection and click the eye icon to keep its quotes out of that view. They stay in the collection.'),
+            ...p('Annotated', 'Any quote you add a note to shows up in the annotated collection by itself.'),
             ...p('Your quotes', 'Hover over a quote to quicksave (★), copy, file or delete it. Settings can show page titles always, on hover, or never. Click a quote for its context, notes and PNG export. Random shows you one at random.'),
             ...p('Focus session', 'Pick a collection and start. Everything you highlight goes there as well until you end the session.'),
             ...p('Many at once', 'Click the Select icon, then click or drag over quotes. Move, save, copy or delete them from the bar at the bottom.'),

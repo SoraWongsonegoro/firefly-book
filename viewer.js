@@ -170,10 +170,72 @@ function renderPage(page) {
         textDiv.addEventListener('mousedown', () => textDiv.classList.add('selecting'));
         page.textDiv = textDiv;
         page.marks = marks;
+        await addLinks(page, pdfPage, viewport);
         page.ready = true;
         drawMarks(page);
     })().catch((e) => { page.rendering = null; console.warn('Could not draw page', page.num, e); });
     return page.rendering;
+}
+
+// ---- Links ----------------------------------------------------------------
+
+// Links are found by position instead of being laid over the text, so the
+// words inside a link can still be selected and highlighted.
+async function addLinks(page, pdfPage, viewport) {
+    const found = await pdfPage.getAnnotations().catch(() => []);
+    const links = found.filter((a) => a.subtype === 'Link' && (a.dest || /^(https?|mailto):/i.test(a.url || '')))
+        .map((a) => {
+            const [x1, y1] = viewport.convertToViewportPoint(a.rect[0], a.rect[1]);
+            const [x2, y2] = viewport.convertToViewportPoint(a.rect[2], a.rect[3]);
+            return {
+                url: a.dest ? '' : a.url, dest: a.dest,
+                left: Math.min(x1, x2), right: Math.max(x1, x2), top: Math.min(y1, y2), bottom: Math.max(y1, y2)
+            };
+        });
+    if (!links.length) return;
+
+    const linkAt = (e) => {
+        const box = page.el.getBoundingClientRect();
+        const x = e.clientX - box.left, y = e.clientY - box.top;
+        return links.find((l) => x >= l.left && x <= l.right && y >= l.top && y <= l.bottom);
+    };
+    let down = null;
+    page.textDiv.addEventListener('mousedown', (e) => { down = { x: e.clientX, y: e.clientY }; });
+    page.textDiv.addEventListener('mousemove', (e) => {
+        const link = linkAt(e);
+        page.textDiv.classList.toggle('over-link', !!link);
+        // Show where a web link really goes before it is clicked.
+        page.textDiv.title = link?.url || '';
+    });
+    const follow = (e) => {
+        const link = linkAt(e);
+        const dragged = down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+        if (!link || dragged || !window.getSelection().isCollapsed) return;
+        e.preventDefault();
+        if (link.url) window.open(link.url, '_blank', 'noopener,noreferrer');
+        else goToDestination(link.dest).catch((err) => console.warn('Could not follow link', err));
+    };
+    page.textDiv.addEventListener('click', follow);
+    page.textDiv.addEventListener('auxclick', (e) => { if (e.button === 1) follow(e); });
+}
+
+// A link to another place in the same document.
+async function goToDestination(dest) {
+    const target = typeof dest === 'string' ? await doc.pdf.getDestination(dest) : dest;
+    if (!target) return;
+    const [ref, kind] = target;
+    const index = typeof ref === 'object' ? await doc.pdf.getPageIndex(ref) : ref;
+    const page = pages[index];
+    if (!page) return;
+    await renderPage(page);
+    let top = 0;
+    const y = kind?.name === 'XYZ' ? target[3] : kind?.name === 'FitH' ? target[2] : null;
+    if (typeof y === 'number') {
+        const pdfPage = await doc.pdf.getPage(index + 1);
+        top = pdfPage.getViewport({ scale: zoom * PDF_UNITS }).convertToViewportPoint(0, y)[1];
+    }
+    const header = document.querySelector('header').offsetHeight;
+    window.scrollTo({ top: page.el.getBoundingClientRect().top + window.scrollY + top - header - 8 });
 }
 
 // Positions are stored as character counts that ignore whitespace, so they don't
@@ -376,9 +438,6 @@ async function applySettings() {
     settings = { ...FF.DEFAULTS, ...(await FF.storage.get(Object.keys(FF.DEFAULTS))) };
     FF.applyAppearance(settings);
     highlightColor = settings.highlight_color;
-    const session = settings.focus_session;
-    $('focus-banner').hidden = !session;
-    if (session) $('focus-banner').textContent = `● Focus session — highlights are also saved to “${session.collection}”`;
 }
 
 chrome.storage.onChanged.addListener(async (changes, area) => {

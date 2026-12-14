@@ -156,6 +156,9 @@ body.titles-hover .snippet-card:has(:focus-visible) .snippet-title, body.titles-
 .btn.outline { background: transparent; border: 1px solid var(--accent); }
 .btn-row { display: flex; gap: 8px; }
 .btn-row .btn { flex: 1; }
+.head-tools { display: flex; flex-shrink: 0; gap: 4px; }
+/* Tooltips here open leftwards so they stay inside the window. */
+.head-tools [data-tip]::after { left: auto; right: 0; transform: none; }
 
 /* --- Selection hotbar --- */
 #selection-hotbar {

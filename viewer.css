@@ -8,7 +8,6 @@ h1 { flex: 1; min-width: 0; font-size: 16px; white-space: nowrap; overflow: hidd
 button { font: 13px var(--ui-font); color: var(--text); background: var(--surface-2); border: none; border-radius: 0; height: 32px; min-width: 32px; padding: 0 11px; cursor: pointer; }
 button:hover { background: var(--surface-3); }
 #message button { background: var(--accent); color: var(--on-accent); height: 38px; padding: 0 18px; }
-#focus-banner { padding: 7px 16px; background: var(--accent); color: var(--on-accent); font: 13px var(--ui-font); text-align: center; }
 main { padding: 18px; min-height: calc(100vh - 52px); width: fit-content; min-width: 100%; }
 #message { text-align: center; padding: 100px 20px; font: 14px var(--ui-font); display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .hint { color: var(--muted); font-size: 12px; }
@@ -30,6 +29,7 @@ main { padding: 18px; min-height: calc(100vh - 52px); width: fit-content; min-wi
 .textLayer .markedContent { display: contents; }
 .textLayer ::selection { background: rgba(0, 90, 255, 0.28); color: transparent; }
 .textLayer br::selection { background: transparent; }
+.textLayer.over-link, .textLayer.over-link span { cursor: pointer; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
 
